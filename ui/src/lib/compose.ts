@@ -15,7 +15,8 @@ export function composeHref(to?: string | readonly string[]): string {
 /**
  * The To line a compose link asks for: the names in `query.to` that are active members, once each, in the order
  * given. A name matches a member exactly first; failing that, in any letter case, but only when exactly one member
- * matches (the same rule as the server's roster check, so `cy` and `Cy` as two members are never mixed up). A name
+ * matches, so `cy` and `Cy` as two members are never mixed up. The link always fills in the member's exact name,
+ * which is the only form the server's roster check accepts. A name
  * that matches no member (a mistyped link), or more than one, is dropped rather than sent to the server, which
  * would refuse the whole message.
  */
