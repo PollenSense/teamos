@@ -117,26 +117,47 @@ const AT_HERE = new RegExp(AT, 'yiu');
 // At least one joining character (the local-part characters that are not letters or digits), and the next local part starts at
 // a letter or digit. A glued match is marked `glued`: if it is one of our own addresses it stays in the text, and the characters
 // read as its local part may be a number in punctuation (`x@pollensense.com'555-010-0199'sales@pollensense.com`), so only its
-// domain is kept out of the phone scan (see `findAll`). A number joined to it by `_ - +` is still read as part of the local part
+// domain and a number touching its at-sign are kept out of the phone scan (see `findAll`). A number joined to it by `_ - +` is still read as part of the local part
 // and stays, as it did before (known limit).
 const EMAIL_GLUED = new RegExp(`[\\p{L}\\p{N}]${LOCAL}*${EMAIL_TAIL}`, 'yiu');
 const EMAIL_GLUED_AT_SAFE = new RegExp(`[\\p{L}\\p{N}]${LOCAL}*${EMAIL_TAIL}(?!${AT})`, 'yiu');
 
-/** `m`, or the same address with a shorter domain when `m` runs into an at-sign and a shorter one does not. */
-function atSafe(norm, m, safe) {
+// The at-sign at the end of a local part, with any digits and number punctuation right before it.
+const LOCAL_TAIL_NUMBER = new RegExp(`[\\p{N}()+.-]*${AT}$`, 'iu');
+const JOINERS = new RegExp(`[\\p{M}._%+'${APOSTROPHE}-]+`, 'yu');
+
+/** Whether a glued address starts at `at` (after its joining characters). */
+function gluedAt(norm, at) {
+	JOINERS.lastIndex = at;
+	const joiners = JOINERS.exec(norm);
+	if (joiners === null) return false;
+	EMAIL_GLUED.lastIndex = at + joiners[0].length;
+	return EMAIL_GLUED.test(norm);
+}
+
+/**
+ * `m`, or the same address with a shorter domain when `m` runs into an at-sign, a shorter one does not, and the rest really is
+ * the next glued address (`a@x.org.bob@y.org`). Otherwise the match stands: in `jo@pollensense.com.net@` the domain is
+ * `pollensense.com.net` (an outside address), not ours with a stray `.net@` (CodeRabbit on #25).
+ */
+function atSafe(norm, m, safe, isInternal) {
 	if (m === null) return null;
 	AT_HERE.lastIndex = m.index + m[0].length;
 	if (!AT_HERE.test(norm)) return m;
 	safe.lastIndex = m.index;
-	return safe.exec(norm) ?? m;
+	const s = safe.exec(norm);
+	if (s === null || !gluedAt(norm, s.index + s[0].length)) return m;
+	// An outside domain cut down to one of ours is ambiguous (`jo@pollensense.com.net@example.org` has the same shape as
+	// `jo@pollenwise.com.jo@example.org`, `.jo` being a country), so the shorter address is then treated as an outside one and
+	// redacted: never kept in the text as ours (independent review of the CodeRabbit fix).
+	if (isInternal(s) && !isInternal(m)) s.notOurs = true;
+	return s;
 }
-const AT_AT_END = new RegExp(`${AT}$`, 'iu');
-const JOINERS = new RegExp(`[\\p{M}._%+'${APOSTROPHE}-]+`, 'yu');
 
 /** Every EMAIL match in order, with an address glued to the end of a match taken as the next match (rules above). */
-function* emailMatches(norm) {
+function* emailMatches(norm, isInternal) {
 	EMAIL.lastIndex = 0;
-	let m = atSafe(norm, EMAIL.exec(norm), EMAIL_AT_SAFE);
+	let m = atSafe(norm, EMAIL.exec(norm), EMAIL_AT_SAFE, isInternal);
 	while (m !== null) {
 		yield m;
 		const end = m.index + m[0].length;
@@ -145,7 +166,7 @@ function* emailMatches(norm) {
 		let glued = null;
 		if (joiners !== null) {
 			EMAIL_GLUED.lastIndex = end + joiners[0].length;
-			glued = atSafe(norm, EMAIL_GLUED.exec(norm), EMAIL_GLUED_AT_SAFE);
+			glued = atSafe(norm, EMAIL_GLUED.exec(norm), EMAIL_GLUED_AT_SAFE, isInternal);
 		}
 		if (glued !== null) {
 			glued.glued = true;
@@ -153,7 +174,7 @@ function* emailMatches(norm) {
 			continue;
 		}
 		EMAIL.lastIndex = end;
-		m = atSafe(norm, EMAIL.exec(norm), EMAIL_AT_SAFE);
+		m = atSafe(norm, EMAIL.exec(norm), EMAIL_AT_SAFE, isInternal);
 	}
 }
 
@@ -276,20 +297,23 @@ function findAll(text, internalDomains) {
 		const markAfter = /^\p{M}/u.test(norm.slice(end, end + 2));
 		return !markAfter && internalDomains.some((d) => domain === d || domain.endsWith(`.${d}`));
 	};
-	for (const m of emailMatches(norm)) {
+	for (const m of emailMatches(norm, isInternal)) {
 		// A mark that trails the last label makes it a different name (`com` + U+0301 is not `com`), so for the file
 		// extension test it is stripped (the text is then still a file name) but the internal-domain comparison below
 		// uses the whole domain: an address that only looks like one of ours is an outside address and is redacted.
 		const bare = (label) => label.replace(/\p{M}+$/u, '').toLowerCase();
 		if (FILE_EXTENSIONS.has(bare(m[2]))) continue;
 		const span = { start: m.index, end: m.index + m[0].length, label: '[email]' };
-		const internal = isInternal(m);
+		const internal = !m.notOurs && isInternal(m);
 		// A quoted local part can hold free text (`"call 555-010-0199 now"@...`): for one of our own addresses it does not hide a number.
 		if (internal && m.glued) {
-			// Our own address read from the characters after another address: its domain is part of the address, its local part is
-			// left to the phone scan (a number between two of our addresses in quotes is a number, not a local part).
+			// Our own address read from the characters after another address: its domain, and digits with number punctuation that
+			// touch its at-sign, are part of the address; the rest of its local part is left to the phone scan. So a number in
+			// quotes between two of our addresses is a number (`x@pollensense.com'555-010-0199'sales@...`), and so is one joined
+			// by `+ .` before letters (`jo@example.org'555-010-0199+bo@pollensense.com`), but in
+			// `jo@example.org_sales.555-010-0199@pollensense.com` the number ends the local part and stays (CodeRabbit on #25).
 			const local = m[0].slice(0, m[0].length - m[1].length);
-			addressSpans.push({ start: m.index + local.search(AT_AT_END), end: span.end });
+			addressSpans.push({ start: m.index + local.search(LOCAL_TAIL_NUMBER), end: span.end });
 		} else if (!(internal && m[0].startsWith('"'))) addressSpans.push(span);
 		if (internal) {
 			internalEmails++;

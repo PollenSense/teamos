@@ -77,3 +77,40 @@ test('the shorter-domain rule holds for a later address and inside a chain', () 
 	assert.equal(redactText('jo@example.org then a@example.org.bob@example.net').text, '[email] then [email].[email]');
 	assert.equal(redactText('jo@example.org_bo@example.net.al@example.invalid').text, '[email]_[email].[email]');
 });
+
+test('a longer outside domain that runs into an at-sign is not shortened to one of ours (CodeRabbit on #25)', () => {
+	const r = redactText('jo@pollensense.com.net@');
+	assert.deepEqual([r.text, r.emails, r.internalEmails], ['[email]@', 1, 0]);
+	assert.equal(redactText('jo@pollensense.com.net@x').text, '[email]@x');
+	assert.equal(redactText('a@x.org.bob@y.org').text, '[email].[email]'); // the rest is a glued address: shortened
+});
+
+test('our own glued address keeps a number that ends its local part (CodeRabbit on #25)', () => {
+	const r = redactText('jo@example.org_sales.555-010-0199@pollensense.com');
+	assert.deepEqual([r.text, r.emails, r.internalEmails, r.phones], ['[email]_sales.555-010-0199@pollensense.com', 1, 1, 0]);
+	assert.equal(redactText(`x@pollensense.com${String.fromCharCode(0x2019)}555-010-0199${String.fromCharCode(0x2019)}sales@pollensense.com`).text,
+		`x@pollensense.com${String.fromCharCode(0x2019)}[phone]${String.fromCharCode(0x2019)}sales@pollensense.com`);
+});
+
+test('a number touching the at-sign of our glued address after a quote stays too', () => {
+	assert.equal(redactText("jo@example.org'sales.555-010-0199@pollensense.com").text, "[email]'sales.555-010-0199@pollensense.com");
+});
+
+test('in the quoted-number case the domain of our address is still not scanned for numbers', () => {
+	assert.equal(redactText("x@pollensense.com'555-010-0199'sales@555-010-0199.pollensense.com").text,
+		"x@pollensense.com'[phone]'sales@555-010-0199.pollensense.com");
+});
+
+test('a number joined before letters inside our glued address is still a number (independent review)', () => {
+	assert.equal(redactText("jo@example.org'555-010-0199+bo@pollensense.com").text, "[email]'[phone]+bo@pollensense.com");
+	assert.equal(redactText("jo@example.org'555-010-0199.bo@pollensense.com").text, "[email]'[phone].bo@pollensense.com");
+	assert.equal(redactText("jo@example.org.555-010-0199''bo@pollensense.com").text, "[email].[phone]''bo@pollensense.com");
+});
+
+test('an outside domain cut down to one of ours before a real address is redacted, not kept (independent review)', () => {
+	const r = redactText('jo@pollensense.com.net@example.org');
+	assert.deepEqual([r.text, r.emails, r.internalEmails], ['[email].[email]', 2, 0]);
+	assert.equal(redactText('jo@pollensense.com.org@x.net').text, '[email].[email]');
+	assert.equal(redactText('z-9@pollenwise.com.jo@example.org').text, '[email].[email]'); // same shape, `.jo` a country
+	assert.equal(redactText('a.b@pollensense.com.bob@pollenwise.com').text, '[email].bob@pollenwise.com'); // both ours: the first is over-redacted (known limit)
+});
