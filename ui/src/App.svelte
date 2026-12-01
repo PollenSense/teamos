@@ -5,6 +5,7 @@ import IdentityPicker from './components/IdentityPicker.svelte';
 import MemberDetail from './components/MemberDetail.svelte';
 import MessageRedirect from './components/MessageRedirect.svelte';
 import OrgEditor from './components/OrgEditor.svelte';
+import Sprint from './components/Sprint.svelte';
 import { api } from './lib/api.js';
 import { router } from './lib/router.svelte.js';
 import type { SiblingInfo } from './lib/types.js';
@@ -15,6 +16,7 @@ const memberMatch = $derived(router.match('/member/:name'));
 const messageMatch = $derived(router.match('/message/:id'));
 const isCompose = $derived(router.path === '/compose');
 const isOrg = $derived(router.path === '/org');
+const isSprint = $derived(router.path === '/sprint');
 
 $effect(() => {
 	api
@@ -30,6 +32,7 @@ $effect(() => {
 	<a class="nav-brand" href="#/">TeamOS</a>
 	<div class="nav-links">
 		<a class="nav-link" class:active={router.path === '/'} href="#/">Dashboard</a>
+		<a class="nav-link" class:active={isSprint} href="#/sprint">Sprint</a>
 		<a class="nav-link" class:active={isOrg} href="#/org">Org</a>
 		<a class="nav-link" class:active={isCompose} href="#/compose">Compose</a>
 	</div>
@@ -47,6 +50,8 @@ $effect(() => {
 		<MessageRedirect id={messageMatch.id} />
 	{:else if isCompose}
 		<ComposeMessage />
+	{:else if isSprint}
+		<Sprint />
 	{:else if isOrg}
 		<OrgEditor />
 	{:else}
@@ -104,5 +109,15 @@ $effect(() => {
 		max-width: 1200px;
 		margin: 0 auto;
 		padding: 1.5rem;
+	}
+	/* Four links and the brand fit a 390 px phone; anything wider scrolls inside the bar, not the page. */
+	@media (max-width: 520px) {
+		.nav { gap: 0.75rem; padding: 0 0.75rem; }
+		.nav-links { min-width: 0; overflow-x: auto; }
+		.nav-link { padding: 0.375rem 0.5rem; white-space: nowrap; }
+	}
+	@media print {
+		.nav { display: none; }
+		.main { max-width: none; padding: 0; }
 	}
 </style>
