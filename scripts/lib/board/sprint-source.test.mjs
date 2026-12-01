@@ -78,7 +78,7 @@ test('days widens the done window; person filters rows', async () => {
 	assert.deepEqual(two.rows.map((r) => r.person), ['ana', 'bot']);
 });
 
-test('never writes: todo files keep their bytes and mtime', async () => {
+test('never writes a todo file: todo files keep their bytes and mtime', async () => {
 	const { root, teamDir, config } = await fixture();
 	const file = join(teamDir, 'members', 'bot', 'todo.json');
 	const before = { text: readFileSync(file, 'utf-8'), m: statSync(file).mtimeMs };
@@ -96,6 +96,14 @@ test('a damaged todo file hides that member\'s todos, not the page', async () =>
 	assert.equal(bot.keepsTodos, false);
 });
 
+test('a damaged members.json shows the issues without member rows; no error, no file text', async () => {
+	const { root, teamDir, config } = await fixture();
+	writeFileSync(join(teamDir, 'members.json'), '{ "members": [ jo@example.org ');
+	const view = await createSprintReader({ config, repoRoot: root, teamDir, now: () => NOW }).read(params(''));
+	assert.equal(view.rows.find((r) => r.person === 'bot'), undefined, 'no members, so no todo rows');
+	assert.equal(view.rows.find((r) => r.person === 'ana').counts.active, 2);
+});
+
 test('query: bad person names and days answer 400; good ones parse', () => {
 	const bad = (q) => assert.throws(() => parseSprintQuery(params(q)), (e) => e.status === 400, q);
 	for (const q of ['person=../x', 'person=a%2Fb', 'person=%20-x', 'days=0', `days=${MAX_DAYS + 1}`, 'days=1.5', 'days=abc', 'days=', 'days=-3']) bad(q);
@@ -104,5 +112,8 @@ test('query: bad person names and days answer 400; good ones parse', () => {
 	assert.deepEqual(parseSprintQuery(params('')), { people: [], days: undefined });
 	assert.deepEqual(parseSprintQuery(params('person=linear:jo,ana,&days=90')), { people: ['linear:jo', 'ana'], days: 90 });
 	assert.deepEqual(parseSprintQuery(params('days=7&days=21')), { people: [], days: 21 });
+	// board names keep letters of any script and the importer's `#n` suffix
+	assert.deepEqual(parseSprintQuery(params('person=linear:Jos%C3%A9%232,linear:Jo%232')), { people: ['linear:José#2', 'linear:Jo#2'], days: undefined });
+	for (const q of ['person=%23x', 'person=a%20b', 'person=a%3Cb']) bad(q);
 	assert.deepEqual(parseSprintQuery(undefined), { people: [], days: undefined });
 });

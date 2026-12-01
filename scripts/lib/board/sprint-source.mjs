@@ -5,7 +5,8 @@ import { buildSprint } from './sprint.mjs';
 
 /**
  * Reads what the sprint view needs (board issues, `members.json`, each member's `todo.json`) and hands it to
- * `buildSprint`. Read-only: it never writes a todo file (the tasks adapter's `listTodos` may rewrite one while it
+ * `buildSprint`. Read-only: it never writes a board or todo file (refreshing the index may save the index cache under
+ * `.logs/`) (the tasks adapter's `listTodos` may rewrite one while it
  * normalizes, so this reads the files itself) and never touches Linear. Returns null when the board is off, so the
  * API answers 501 exactly as for chat and logs.
  *
@@ -13,7 +14,8 @@ import { buildSprint } from './sprint.mjs';
  * `days` (1 to 90). Bad values throw an error carrying `status: 400`.
  */
 
-const NAME = /^[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}$/;
+// Member names and board names (`linear:Jo`, `linear:José#2`: the importer keeps letters of any script and adds `#n`).
+const NAME = /^[\p{L}\p{N}][\p{L}\p{N}:_.#-]{0,63}$/u;
 const MEMBER_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const MAX_DAYS = 90;
 const MAX_PEOPLE = 50;
@@ -69,7 +71,13 @@ export function createSprintReader({ config, repoRoot, teamDir, now = Date.now }
 			const { people, days } = parseSprintQuery(params);
 			await store.index.refresh();
 			const issues = store.index.entries().map((e) => e.fields);
-			const manifest = await readJson(join(teamDir, 'members.json'));
+			let manifest = null;
+			try {
+				manifest = await readJson(join(teamDir, 'members.json'));
+			} catch {
+				// a damaged members.json shows the board issues without member rows; the parse error is not passed on,
+				// because it can quote the file
+			}
 			const members = Array.isArray(manifest?.members) ? manifest.members : [];
 			const todos = {};
 			for (const m of members) {

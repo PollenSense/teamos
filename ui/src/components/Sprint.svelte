@@ -21,6 +21,10 @@ let loading = $state(false);
 const filter = $derived(parseSprintFilter(router.query));
 const apiQuery = $derived(sprintApiQuery(filter));
 const rows = $derived(view ? visibleRows(view, filter) : []);
+// A link may carry any window from 1 to 90 days; show it in the selector too.
+const dayChoices = $derived(
+	[...new Set<number>([...SPRINT_DAY_CHOICES, filter.days ?? view?.days ?? 14])].sort((a, b) => a - b),
+);
 
 $effect(() => {
 	const q = apiQuery;
@@ -32,6 +36,7 @@ $effect(() => {
 			if (q === apiQuery) view = v;
 		})
 		.catch((e) => {
+			if (q !== apiQuery) return; // an older request; the current one owns the page
 			view = null;
 			error =
 				e instanceof ApiError && e.status === 501
@@ -40,7 +45,9 @@ $effect(() => {
 						? e.message
 						: String(e);
 		})
-		.finally(() => (loading = false));
+		.finally(() => {
+			if (q === apiQuery) loading = false;
+		});
 });
 
 function go(next: Partial<SprintFilter>) {
@@ -93,7 +100,7 @@ function meta(item: SprintItem, section: string): string {
 		<label>
 			Window
 			<select value={String(filter.days ?? view?.days ?? 14)} onchange={(e) => go({ days: Number(e.currentTarget.value) })}>
-				{#each SPRINT_DAY_CHOICES as d}
+				{#each dayChoices as d}
 					<option value={String(d)}>{d} days</option>
 				{/each}
 			</select>

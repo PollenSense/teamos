@@ -57,6 +57,8 @@ describe('sprint view page helpers', () => {
 		assert.equal(parseSprintFilter({ days: '90' }).days, 90);
 		assert.equal(parseSprintFilter({ days: '1' }).days, 1);
 		assert.equal(parseSprintFilter({ days: '7.5' }).days, undefined);
+		assert.equal(parseSprintFilter({ days: '030' }).days, 30, 'the server accepts up to three digits too');
+		assert.equal(parseSprintFilter({ days: '0090' }).days, undefined);
 		const many = Array.from({ length: 60 }, (_, i) => `p${i}`).join(',');
 		assert.equal(parseSprintFilter({ person: many }).people.length, 50);
 	});
@@ -68,6 +70,11 @@ describe('sprint view page helpers', () => {
 		const qs = hash.split('?')[1];
 		assert.deepEqual(parseSprintFilter(Object.fromEntries(new URLSearchParams(qs))), f);
 		assert.equal(sprintHash({ people: [], stuckOnly: false }), '/sprint');
+		// a board name with the importer's `#n` and a non-ASCII letter survives the link
+		const g = { people: ['linear:José#2'], stuckOnly: false };
+		const back = parseSprintFilter(Object.fromEntries(new URLSearchParams(sprintHash(g).split('?')[1])));
+		assert.deepEqual(back, g);
+		assert.equal(sprintApiQuery(g), '?person=linear%3AJos%C3%A9%232');
 	});
 
 	it('the API query repeats person and leaves stuck-only to the page', () => {

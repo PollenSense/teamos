@@ -61,9 +61,11 @@ test('a 400 from the reader reaches the client as 400', async () => {
 });
 
 test('only GET is served', async () => {
-	const h = handlerFor({ read: async () => ({}) });
+	let called = false;
+	const h = handlerFor({ read: async () => { called = true; return {}; } });
 	let status = 0;
 	const res = { writeHead: (s: number) => { status = s; }, end() {}, setHeader() {} };
 	await h({ url: '/api/board/sprint', method: 'DELETE', headers: { host: 'dash:5173' } }, res, () => {});
 	assert.notEqual(status, 200);
+	assert.equal(called, false, 'the reader is never asked for anything but a GET');
 });

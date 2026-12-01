@@ -115,13 +115,18 @@ at `#/sprint` (filters in the link: `?person=a,b&days=14&stuck=1`), served by `G
 - `sprint.mjs` (`buildSprint`) is pure: the caller passes the board index entries, `members.json` and each member's open
   todos; nothing in it reads a file, the clock or the network. Issues: `statusType` started = active, started with an open
   `blockedBy` = waiting, `completed` inside the window = done. Todos: `status: "blocked"` = waiting, anything else = active.
-- Stuck = active and unchanged for 7 days, or waiting longer than 14 (`stuckDays`, `blockedDays`). Todos have no
+- Stuck = active and unchanged for 7 days or more, or waiting more than 14 whole days (`stuckDays`, `blockedDays`; so in
+  effect from day 15). Both ages count from the item's last change (`updated`), not from when it became blocked: a
+  comment on a blocked issue restarts its count. Todos have no
   `updatedAt` yet, so their age counts from the time in their id and they are **never** marked stuck (an old todo may have
-  changed yesterday). Finished todos leave their file, so todos never show as done. Both are known limits until the task
+  changed yesterday). A `blockedBy` that names an issue by an old id (left by a moved issue) does not count as an open
+  blocker. Finished todos leave their file, so todos never show as done. Both are known limits until the task
   tools record `updatedAt` and a done history.
 - `sprint-source.mjs` (`createSprintReader`) reads the index, `members.json` and each active member's `todo.json` itself
   (the tasks adapter may rewrite a file while it normalises it); a damaged todo file hides that member's todos, not the
-  page. It never writes and never calls Linear.
+  page; a damaged `members.json` shows the board issues without member rows (the parse error, which can quote the
+  file, is not passed on). It never writes a board or todo file (refreshing the index may save the index cache in
+  `team/.logs/board/`) and never calls Linear.
 - Rows: members first (people, then agents), then other assignees by name; inside a row, stuck items first, then
   priority, then age.
 

@@ -58,8 +58,8 @@ export interface SprintFilter {
 }
 
 export const SPRINT_DAY_CHOICES = [7, 14, 28] as const;
-// Same pattern as the server (`sprint-source.mjs`): member names and board names such as `user:abc`.
-const NAME = /^[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}$/;
+// Same pattern as the server (`sprint-source.mjs`): member names and board names such as `linear:José#2`.
+const NAME = /^[\p{L}\p{N}][\p{L}\p{N}:_.#-]{0,63}$/u;
 
 /**
  * The page's filter from the hash query (`#/sprint?person=a,b&days=14&stuck=1`). Names that the server would
@@ -72,7 +72,7 @@ export function parseSprintFilter(query: Record<string, string>): SprintFilter {
 		if (NAME.test(name) && !people.includes(name)) people.push(name);
 	}
 	const text = query.days ?? '';
-	const n = /^\d{1,2}$/.test(text) ? Number(text) : NaN;
+	const n = /^\d{1,3}$/.test(text) ? Number(text) : NaN;
 	const days = n >= 1 && n <= 90 ? n : undefined;
 	return { people: people.slice(0, 50), ...(days ? { days } : {}), stuckOnly: query.stuck === '1' };
 }
