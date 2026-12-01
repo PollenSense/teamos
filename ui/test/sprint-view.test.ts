@@ -61,6 +61,8 @@ describe('sprint view page helpers', () => {
 		assert.equal(parseSprintFilter({ days: '0090' }).days, undefined);
 		const many = Array.from({ length: 60 }, (_, i) => `p${i}`).join(',');
 		assert.equal(parseSprintFilter({ person: many }).people.length, 50);
+		const long = `a${'b'.repeat(63)}`;
+		assert.deepEqual(parseSprintFilter({ person: `${long},${long}c` }).people, [long], 'names up to 64 characters, as the server');
 	});
 
 	it('the page link and the filter round-trip; an empty filter is the bare page', () => {
@@ -101,7 +103,7 @@ describe('sprint view page helpers', () => {
 
 	it('stuck only keeps the stuck items and the rows that have one, and drops done', () => {
 		const v = view([
-			row('a', { active: [item('s1', { stuck: true }), item('ok')], waiting: [item('s2', { stuck: true })], done: [item('d')] }),
+			row('a', { active: [item('s1', { stuck: true }), item('ok')], waiting: [item('s2', { stuck: true }), item('w')], done: [item('d')] }),
 			row('b', { active: [item('ok2')] }),
 		]);
 		const out = visibleRows(v, { people: [], stuckOnly: true });
@@ -120,5 +122,6 @@ describe('sprint view page helpers', () => {
 		assert.equal(shortDate('2026-11-30T21:48:00.000Z'), '2026-11-30');
 		assert.equal(shortDate(undefined), '');
 		assert.equal(shortDate('soon'), '');
+		assert.equal(shortDate('x2026-11-30'), '', 'the date must start the text');
 	});
 });
