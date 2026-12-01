@@ -200,8 +200,9 @@ let linkedTo: string | undefined;
 $effect(() => {
 	const wanted = router.query.to;
 	const reply = router.query.re;
-	// After a send the page shows who it went to: a link change waits until Compose Another clears the form.
-	if (loading || reply || sent) return;
+	// During a send the To line is what the request carries, and after it the page shows who it went to: a link change
+	// waits until the send fails or Compose Another clears the form.
+	if (loading || reply || sending || sent) return;
 	untrack(() => {
 		if (wanted === linkedTo) return;
 		linkedTo = wanted;
