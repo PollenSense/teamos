@@ -114,3 +114,30 @@ test('an outside domain cut down to one of ours before a real address is redacte
 	assert.equal(redactText('z-9@pollenwise.com.jo@example.org').text, '[email].[email]'); // same shape, `.jo` a country
 	assert.equal(redactText('a.b@pollensense.com.bob@pollenwise.com').text, '[email].bob@pollenwise.com'); // both ours: the first is over-redacted (known limit)
 });
+
+// CodeRabbit on #25, round 12 (11/30). Every address is invented.
+test('a shorter reading that ends like a file name is still redacted when the longer one does not', () => {
+	assert.equal(redactText('jo@example.js.net@outside.org').text, '[email].[email]');
+	assert.equal(redactText('a@x.org.js@y.net').text, '[email].[email]');
+	// both readings end in a file extension: the file name stays, the address after it does not
+	assert.equal(redactText('icon@2x.png.gif@y.net').text, 'icon@2x.png.[email]');
+	assert.equal(redactText('see icon@2x.png and report.js').text, 'see icon@2x.png and report.js');
+});
+
+test('an ambiguous split (`local@` glued in front of an address) redacts both readings', () => {
+	const r = redactText('jo@example.org-bo@example.net');
+	assert.deepEqual([r.text, r.emails, r.internalEmails], ['[email]', 2, 0]);
+	// the address after the fragment looks like ours, but the run is ambiguous: it is not kept
+	const ours = redactText('see jo@example.org-bo@pollensense.com now');
+	assert.deepEqual([ours.text, ours.emails, ours.internalEmails], ['see [email] now', 2, 0]);
+	// documented limit, unchanged: a number glued by a hyphen is read as part of the domain run
+	assert.equal(redactText('jo@example.org-555-010-0199').text, 'jo@example.org-555-010-0199');
+	// a fragment never reaches back into the match before it
+	assert.equal(redactText('a@example.org b@c@example.net').text, '[email] [email]');
+	assert.equal(scanText('jo@example.org-bo@example.net').emails, 2);
+});
+
+test('a hyphen chain of three or more: every fragment goes, no at-sign is left', () => {
+	assert.equal(redactText('u1@example.org-u2@example.org-u3@example.net').text, '[email]');
+	assert.equal(redactText('x_y@pollensense.com-u1@pollensense.com-x_y@pollensense.com').text, '[email]');
+});

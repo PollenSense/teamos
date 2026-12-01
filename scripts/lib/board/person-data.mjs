@@ -125,6 +125,35 @@ const EMAIL_GLUED_AT_SAFE = new RegExp(`[\\p{L}\\p{N}]${LOCAL}*${EMAIL_TAIL}(?!$
 // The at-sign at the end of a local part, with any digits and number punctuation right before it.
 const LOCAL_TAIL_NUMBER = new RegExp(`[\\p{N}()+.-]*${AT}$`, 'iu');
 const JOINERS = new RegExp(`[\\p{M}._%+'${APOSTROPHE}-]+`, 'yu');
+// An at-sign right before a match, and one local-part character (see `leadingFragment`).
+const AT_BEFORE = new RegExp(`${AT}$`, 'iu');
+const LOCAL_CHAR = new RegExp(`^${LOCAL}$`, 'u');
+
+/**
+ * Where a match starts once a `local@` run glued in front of it is counted in: `jo@example.org-bo@example.net` has no
+ * address at `jo` (a hyphen and a letter continue a domain label), so the scan finds `example.org-bo@example.net` and
+ * `jo@` stayed in the text. The split is ambiguous (`jo@example.org` + `-bo@...`, or one address), so both readings are
+ * redacted as one `[email]` (CodeRabbit on #25). Never reaches back past `floor` (the end of the previous match).
+ * Returns the new start (every fragment of a chain included), or `m.index` when nothing is glued in front.
+ */
+function leadingFragment(norm, m, floor) {
+	let begin = m.index;
+	// A chain (`u1@example.org-u2@example.org-u3@example.net`) has one fragment per link: take them all.
+	for (;;) {
+		const at = AT_BEFORE.exec(norm.slice(Math.max(floor, begin - 32), begin));
+		if (at === null) return begin;
+		let start = begin - at[0].length;
+		const atStart = start;
+		while (start > floor) {
+			const cp = norm.codePointAt(start - 1);
+			const len = start >= 2 && cp >= 0xdc00 && cp <= 0xdfff ? 2 : 1;
+			if (!LOCAL_CHAR.test(norm.slice(start - len, start))) break;
+			start -= len;
+		}
+		if (start === atStart) return begin;
+		begin = start;
+	}
+}
 
 /** Whether a glued address starts at `at` (after its joining characters). */
 function gluedAt(norm, at) {
@@ -151,6 +180,9 @@ function atSafe(norm, m, safe, isInternal) {
 	// `jo@pollenwise.com.jo@example.org`, `.jo` being a country), so the shorter address is then treated as an outside one and
 	// redacted: never kept in the text as ours (independent review of the CodeRabbit fix).
 	if (isInternal(s) && !isInternal(m)) s.notOurs = true;
+	// The file-name filter skips the shorter address only if the longer reading ends in a file extension too:
+	// `jo@example.js.net@outside.org` is an address ending `.net` (CodeRabbit on #25), not a file `example.js`.
+	s.longerLastLabel = m[2];
 	return s;
 }
 
@@ -297,14 +329,22 @@ function findAll(text, internalDomains) {
 		const markAfter = /^\p{M}/u.test(norm.slice(end, end + 2));
 		return !markAfter && internalDomains.some((d) => domain === d || domain.endsWith(`.${d}`));
 	};
+	let previousEnd = 0;
 	for (const m of emailMatches(norm, isInternal)) {
+		const floor = previousEnd;
+		previousEnd = m.index + m[0].length;
 		// A mark that trails the last label makes it a different name (`com` + U+0301 is not `com`), so for the file
 		// extension test it is stripped (the text is then still a file name) but the internal-domain comparison below
 		// uses the whole domain: an address that only looks like one of ours is an outside address and is redacted.
 		const bare = (label) => label.replace(/\p{M}+$/u, '').toLowerCase();
-		if (FILE_EXTENSIONS.has(bare(m[2]))) continue;
-		const span = { start: m.index, end: m.index + m[0].length, label: '[email]' };
-		const internal = !m.notOurs && isInternal(m);
+		if (FILE_EXTENSIONS.has(bare(m[2])) && (m.longerLastLabel === undefined || FILE_EXTENSIONS.has(bare(m.longerLastLabel)))) continue;
+		const start = leadingFragment(norm, m, floor);
+		const span = { start, end: m.index + m[0].length, label: '[email]' };
+		// A `local@` fragment glued in front: an ambiguous split, so the whole run is redacted, never kept as ours, and the
+		// fragment counts as one more outside address.
+		const fragment = start < m.index;
+		if (fragment) emails++; // the fragments count as one outside address however many links the chain has
+		const internal = !fragment && !m.notOurs && isInternal(m);
 		// A quoted local part can hold free text (`"call 555-010-0199 now"@...`): for one of our own addresses it does not hide a number.
 		if (internal && m.glued) {
 			// Our own address read from the characters after another address: its domain, and digits with number punctuation that
