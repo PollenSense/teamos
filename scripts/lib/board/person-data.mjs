@@ -337,8 +337,9 @@ function findAll(text, internalDomains) {
 		// extension test it is stripped (the text is then still a file name) but the internal-domain comparison below
 		// uses the whole domain: an address that only looks like one of ours is an outside address and is redacted.
 		const bare = (label) => label.replace(/\p{M}+$/u, '').toLowerCase();
-		if (FILE_EXTENSIONS.has(bare(m[2])) && (m.longerLastLabel === undefined || FILE_EXTENSIONS.has(bare(m.longerLastLabel)))) continue;
 		const start = leadingFragment(norm, m, floor);
+		// A file name with a `local@` fragment glued in front (`jo@example.org-icon@2x.png`) is an ambiguous split too: redacted.
+		if (start === m.index && FILE_EXTENSIONS.has(bare(m[2])) && (m.longerLastLabel === undefined || FILE_EXTENSIONS.has(bare(m.longerLastLabel)))) continue;
 		const span = { start, end: m.index + m[0].length, label: '[email]' };
 		// A `local@` fragment glued in front: an ambiguous split, so the whole run is redacted, never kept as ours, and the
 		// fragment counts as one more outside address.

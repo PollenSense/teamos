@@ -141,3 +141,10 @@ test('a hyphen chain of three or more: every fragment goes, no at-sign is left',
 	assert.equal(redactText('u1@example.org-u2@example.org-u3@example.net').text, '[email]');
 	assert.equal(redactText('x_y@pollensense.com-u1@pollensense.com-x_y@pollensense.com').text, '[email]');
 });
+
+test('a file name with a local@ fragment glued in front is redacted with it; a plain file name is not', () => {
+	assert.equal(redactText('jo@example.org-icon@2x.png').text, '[email]');
+	// two file names joined by a hyphen read the same way: over-redacted, accepted (an ambiguous split redacts both)
+	assert.equal(redactText('see icon@2x.png-logo@3x.png').text, 'see [email]');
+	assert.equal(redactText('see icon@2x.png, logo@3x.png').text, 'see icon@2x.png, logo@3x.png');
+});
