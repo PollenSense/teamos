@@ -15,7 +15,8 @@ export function composeHref(to?: string | readonly string[]): string {
 /**
  * The To line a compose link asks for: the names in `query.to` that are active members, once each, in the order
  * given. A name matches a member exactly first; failing that, in any letter case, but only when exactly one member
- * matches, so `cy` and `Cy` as two members are never mixed up. The link always fills in the member's exact name,
+ * matches and no member at all (active or not) has the exact name, so `cy` and `Cy` as two members are never mixed
+ * up, and the page of an inactive `old` never preselects an active `Old`. The link always fills in the member's exact name,
  * which is the only form the server's roster check accepts. A name
  * that matches no member (a mistyped link), or more than one, is dropped rather than sent to the server, which
  * would refuse the whole message.
@@ -26,7 +27,8 @@ export function prefillRecipients(query: Record<string, string | undefined>, mem
 	const out: string[] = [];
 	for (const w of wanted) {
 		let name = active.find((n) => n === w);
-		if (!name) {
+		// A member of exactly that name, even an inactive one, is who the link means: never swap in a namesake.
+		if (!name && !members.some((m) => m.name === w)) {
 			const lower = w.toLowerCase();
 			const loose = active.filter((n) => n.toLowerCase() === lower);
 			if (loose.length === 1) name = loose[0];
@@ -34,4 +36,19 @@ export function prefillRecipients(query: Record<string, string | undefined>, mem
 		if (name && !out.includes(name)) out.push(name);
 	}
 	return out;
+}
+
+/**
+ * The To line after the link's `to` changes while the compose page stays open (back, forward, or another Compose
+ * button). The new link replaces the To line only while it still holds exactly what the previous link put there, that
+ * is while the person has not edited it; otherwise their choice stays and the result is `null`.
+ */
+export function relinkRecipients(
+	current: readonly string[],
+	previous: readonly string[],
+	query: Record<string, string | undefined>,
+	members: readonly { name: string; active?: boolean }[],
+): string[] | null {
+	const same = current.length === previous.length && current.every((n) => previous.includes(n));
+	return same ? prefillRecipients(query, members) : null;
 }

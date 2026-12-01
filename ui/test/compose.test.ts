@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { composeHref, prefillRecipients } from '../src/lib/compose.js';
+import { composeHref, prefillRecipients, relinkRecipients } from '../src/lib/compose.js';
 
 const MEMBERS = [
 	{ name: 'van', active: true },
@@ -43,7 +43,23 @@ describe('compose links', () => {
 		assert.deepEqual(prefillRecipients({ to: 'cy,Cy' }, twins), ['cy', 'Cy'], 'both, each once');
 		assert.deepEqual(prefillRecipients({ to: 'CY' }, twins), [], 'two members match in another case: ambiguous, dropped');
 		assert.deepEqual(prefillRecipients({ to: 'ivy' }, twins), ['Ivy'], 'one member matches in another case');
-		assert.deepEqual(prefillRecipients({ to: 'old' }, twins), ['Old'], 'an inactive member does not take part');
+		assert.deepEqual(prefillRecipients({ to: 'Old' }, twins), ['Old']);
+		assert.deepEqual(
+			prefillRecipients({ to: 'old' }, twins),
+			[],
+			'the inactive member of exactly that name is meant: no active namesake in another case',
+		);
+		assert.deepEqual(prefillRecipients({ to: 'OLD' }, twins), ['Old'], 'no exact name: the one active case match');
+	});
+
+	it('a new link while the page stays open replaces the To line only if the person has not edited it', () => {
+		assert.deepEqual(relinkRecipients(['cy'], ['cy'], { to: 'van' }, MEMBERS), ['van'], 'untouched: follows the link');
+		assert.deepEqual(relinkRecipients([], [], { to: 'van' }, MEMBERS), ['van'], 'empty page, then a link');
+		assert.deepEqual(relinkRecipients(['cy'], ['cy'], {}, MEMBERS), [], 'back to a plain compose link: empty');
+		assert.deepEqual(relinkRecipients(['van', 'cy'], ['cy', 'van'], { to: 'Ivy' }, MEMBERS), ['Ivy'], 'order does not count');
+		assert.equal(relinkRecipients(['cy', 'van'], ['cy'], { to: 'Ivy' }, MEMBERS), null, 'a name added by hand stays');
+		assert.equal(relinkRecipients([], ['cy'], { to: 'Ivy' }, MEMBERS), null, 'a name removed by hand stays removed');
+		assert.equal(relinkRecipients(['van'], ['cy'], { to: 'Ivy' }, MEMBERS), null, 'a name swapped by hand stays');
 	});
 
 	it('a link made by composeHref reads back to the same names', () => {

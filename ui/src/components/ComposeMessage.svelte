@@ -1,5 +1,5 @@
 <script lang="ts">
-import { onDestroy, tick } from 'svelte';
+import { onDestroy, tick, untrack } from 'svelte';
 import { api } from '../lib/api.js';
 import {
 	type AttachmentLimits,
@@ -14,7 +14,7 @@ import {
 } from '../lib/attachments.js';
 import Markdown from './Markdown.svelte';
 import { identity } from '../lib/identity.svelte.js';
-import { prefillRecipients } from '../lib/compose.js';
+import { prefillRecipients, relinkRecipients } from '../lib/compose.js';
 import { activeTag, completeTag, insertAtSign, previewTags, suggestions } from '../lib/mentions.js';
 import { router } from '../lib/router.svelte.js';
 import { EFFORT_LEVELS, type Effort, type MemberSummary, type Message, type Project } from '../lib/types.js';
@@ -183,11 +183,34 @@ async function load() {
 		}
 	} else if (to.size === 0) {
 		// A Compose button on a member's page: that member is in the To line already.
-		to = new Set(prefillRecipients(router.query, members));
+		prefilled = prefillRecipients(router.query, members);
+		to = new Set(prefilled);
 	}
+	linkedTo = router.query.to;
 
 	loading = false;
 }
+
+/** What the last `?to=` link put in the To line, and that link's value (see relinkRecipients). */
+let prefilled: string[] = [];
+let linkedTo: string | undefined;
+
+// The page stays mounted when only the link changes (back, forward, another Compose button): follow the new `to`
+// while the person has not edited the To line.
+$effect(() => {
+	const wanted = router.query.to;
+	const reply = router.query.re;
+	if (loading || reply) return;
+	untrack(() => {
+		if (wanted === linkedTo) return;
+		linkedTo = wanted;
+		const next = relinkRecipients([...to], prefilled, router.query, members);
+		if (next) {
+			prefilled = next;
+			to = new Set(next);
+		}
+	});
+});
 
 $effect(() => {
 	load();
@@ -365,6 +388,7 @@ onDestroy(dropAttached);
 
 function reset() {
 	to = new Set();
+	prefilled = [];
 	cc = new Set();
 	subject = '';
 	projectCode = '';
