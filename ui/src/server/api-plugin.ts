@@ -358,6 +358,16 @@ interface AttachmentStore {
 	read(id: string, name: string): Promise<{ bytes: Buffer; mime: string } | null>;
 }
 
+/**
+ * The Monday sprint view (`scripts/lib/board/sprint-source.mjs`), injected by
+ * the vite config like the logs reader; absent when the board is off. It
+ * reads the board, members.json and the todo files without writing, and
+ * throws errors carrying `status: 400` for a bad query.
+ */
+interface SprintReader {
+	read(params: URLSearchParams): Promise<unknown>;
+}
+
 interface AuthConfig {
 	/** If false, identity headers are ignored — the dashboard trusts its own localStorage selection. */
 	trustProxy?: boolean;
@@ -382,6 +392,8 @@ interface ApiOptions {
 	auth?: AuthConfig;
 	chat?: ChatController;
 	logs?: LogReader;
+	/** The sprint view; absent = the board is off and the route answers 501. */
+	sprint?: SprintReader;
 }
 
 function json(res: ServerResponse, data: unknown, status = 200) {
@@ -627,7 +639,7 @@ function readBodyBytes(req: IncomingMessage, maxBytes: number): Promise<Buffer> 
 }
 
 export function teamosApi(opts: ApiOptions): Plugin {
-	const { teamDir, siblingDir, messagingAdapter, messagingAdapterName, scheduleAdapter, chat, logs, attachments } = opts;
+	const { teamDir, siblingDir, messagingAdapter, messagingAdapterName, scheduleAdapter, chat, logs, sprint, attachments } = opts;
 	const siblingPort = opts.siblingPort ?? 3004;
 	const ticketsDir = opts.ticketsDir ?? null;
 	let ticketsAvailable: boolean | null = null;
@@ -1604,6 +1616,15 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					match = path.match(/^\/api\/members\/([^/]+)\/threads$/);
 					if (match && method === 'GET') {
 						return json(res, await buildThreads(decodeURIComponent(match[1])));
+					}
+
+					// ─── Sprint view (read-only) ─────────────────────────────
+					//
+					// ?person=a,b (repeatable) and ?days=1..90; the reader
+					// checks both and answers 400 itself.
+					if (path === '/api/board/sprint' && method === 'GET') {
+						if (!sprint) return json(res, { error: 'The board is not configured on this dashboard.' }, 501);
+						return json(res, await sprint.read(url.searchParams));
 					}
 
 					// ─── Agent logs (read-only) ──────────────────────────────

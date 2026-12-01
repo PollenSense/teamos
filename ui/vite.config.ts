@@ -22,6 +22,9 @@ export default defineConfig(async () => {
 	const { createTasksAdapter } = await import(pathToFileURL(resolve(teamosRoot, 'scripts/lib/tasks/index.mjs')).href);
 	const { ChatSessions } = await import(pathToFileURL(resolve(teamosRoot, 'scripts/lib/chat/session.mjs')).href);
 	const { createLogReader } = await import(pathToFileURL(resolve(teamosRoot, 'scripts/lib/logs.mjs')).href);
+	const { createSprintReader } = await import(
+		pathToFileURL(resolve(teamosRoot, 'scripts/lib/board/sprint-source.mjs')).href
+	);
 	const { AttachmentStore } = await import(
 		pathToFileURL(resolve(teamosRoot, 'scripts/lib/messaging/attachments.mjs')).href
 	);
@@ -60,6 +63,8 @@ export default defineConfig(async () => {
 				auth: config.auth,
 				chat,
 				logs: createLogReader(teamDir),
+				// Null (route answers 501) when teamos.config.json has no board section.
+				sprint: createSprintReader({ config, repoRoot: projectRoot, teamDir }) ?? undefined,
 			}),
 		],
 		server: {
