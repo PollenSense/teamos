@@ -5,6 +5,7 @@ import {
 	SPRINT_DAY_CHOICES,
 	ageLabel,
 	parseSprintFilter,
+	personLabel,
 	shortDate,
 	sprintApiQuery,
 	sprintHash,
@@ -17,10 +18,17 @@ import {
 let view = $state<SprintView | null>(null);
 let error = $state<string | null>(null);
 let loading = $state(false);
+// The query that produced `view`: after a filter change the old view stays in memory until the new one arrives,
+// but it is drawn only while it still matches the filter.
+let viewQuery = $state<string | null>(null);
+// Request counter: only the latest request may write the page, so a late answer to an older query (even the same
+// query, after A -> B -> A) never overwrites it, and its `finally` never turns `loading` off early.
+let seq = 0;
 
 const filter = $derived(parseSprintFilter(router.query));
 const apiQuery = $derived(sprintApiQuery(filter));
-const rows = $derived(view ? visibleRows(view, filter) : []);
+const current = $derived(view !== null && viewQuery === apiQuery ? view : null);
+const rows = $derived(current ? visibleRows(current, filter) : []);
 // A link may carry any window from 1 to 90 days; show it in the selector too.
 const dayChoices = $derived(
 	[...new Set<number>([...SPRINT_DAY_CHOICES, filter.days ?? view?.days ?? 14])].sort((a, b) => a - b),
@@ -28,16 +36,20 @@ const dayChoices = $derived(
 
 $effect(() => {
 	const q = apiQuery;
+	const id = ++seq;
 	loading = true;
 	error = null;
 	api
 		.sprint(q)
 		.then((v) => {
-			if (q === apiQuery) view = v;
+			if (id !== seq) return;
+			view = v;
+			viewQuery = q;
 		})
 		.catch((e) => {
-			if (q !== apiQuery) return; // an older request; the current one owns the page
+			if (id !== seq) return; // an older request; the latest one owns the page
 			view = null;
+			viewQuery = null;
 			error =
 				e instanceof ApiError && e.status === 501
 					? 'The board is not set up on this dashboard.'
@@ -46,7 +58,7 @@ $effect(() => {
 						: String(e);
 		})
 		.finally(() => {
-			if (q === apiQuery) loading = false;
+			if (id === seq) loading = false;
 		});
 });
 
@@ -79,19 +91,19 @@ function meta(item: SprintItem, section: string): string {
 	<header class="head">
 		<div>
 			<h1>Sprint</h1>
-			{#if view}
+			{#if current}
 				<p class="sub">
-					Done in the last {view.days} days. Stuck: active and unchanged {view.stuckDays}+ days, or waiting more than
-					{view.blockedDays} days.
+					Done in the last {current.days} days. Stuck: active and unchanged {current.stuckDays}+ days, or waiting more than
+					{current.blockedDays} days.
 				</p>
 			{/if}
 		</div>
-		{#if view}
+		{#if current}
 			<div class="totals" aria-label="Totals">
-				<span><b>{view.totals.active}</b> active</span>
-				<span><b>{view.totals.waiting}</b> waiting</span>
-				<span><b>{view.totals.done}</b> done</span>
-				<span class="stuck-total"><b>{view.totals.stuck}</b> stuck</span>
+				<span><b>{current.totals.active}</b> active</span>
+				<span><b>{current.totals.waiting}</b> waiting</span>
+				<span><b>{current.totals.done}</b> done</span>
+				<span class="stuck-total"><b>{current.totals.stuck}</b> stuck</span>
 			</div>
 		{/if}
 	</header>
@@ -111,7 +123,7 @@ function meta(item: SprintItem, section: string): string {
 		</label>
 		{#if filter.people.length > 0}
 			<span class="people">
-				Showing {filter.people.join(', ')}
+				Showing {filter.people.map(personLabel).join(', ')}
 				<button type="button" class="link" onclick={() => go({ people: [] })}>everyone</button>
 			</span>
 		{/if}
@@ -120,8 +132,8 @@ function meta(item: SprintItem, section: string): string {
 
 	{#if error}
 		<p class="error">{error}</p>
-	{:else if !view}
-		<p class="muted">{loading ? 'Loading…' : ''}</p>
+	{:else if !current}
+		<p class="muted">{loading || view ? 'Loading…' : ''}</p>
 	{:else if rows.length === 0}
 		<p class="muted">{filter.stuckOnly ? 'Nothing is stuck.' : 'Nothing active, waiting or done in this window.'}</p>
 	{:else}
@@ -132,12 +144,12 @@ function meta(item: SprintItem, section: string): string {
 						{#if row.member}
 							<a href={`#/member/${encodeURIComponent(row.person)}`}>{row.person}</a>
 						{:else}
-							{row.person}
+							{personLabel(row.person)}
 						{/if}
 					</h2>
 					{#if row.title}<span class="title">{row.title}</span>{/if}
 					{#if row.type === 'ai'}<span class="tag">agent</span>{/if}
-					{#if !row.member && row.person !== 'unassigned'}<span class="tag">not a member</span>{/if}
+					{#if !row.member && !row.unassigned}<span class="tag">not a member</span>{/if}
 					<span class="counts">
 						{row.counts.active} active · {row.counts.waiting} waiting · {row.counts.done} done
 						{#if row.counts.stuck > 0}· <span class="stuck-count">{row.counts.stuck} stuck</span>{/if}
@@ -184,7 +196,7 @@ function meta(item: SprintItem, section: string): string {
 			</section>
 		{/each}
 		<p class="muted small">
-			Read-only. Generated {view.generatedAt.slice(0, 16).replace('T', ' ')} UTC. Todos show their age since they were
+			Read-only. Generated {current.generatedAt.slice(0, 16).replace('T', ' ')} UTC. Todos show their age since they were
 			created ("open"), and are never marked stuck until the task tools record a change date.
 		</p>
 	{/if}
