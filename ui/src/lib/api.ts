@@ -19,6 +19,7 @@ import type {
 } from './types.js';
 import type { LogChunk, LogEntry } from './logs.js';
 import type { AnswerInput } from './questions.js';
+import type { SprintView } from './sprint.js';
 
 type MemoInput = Omit<Memo, 'postedAt'>;
 
@@ -213,6 +214,8 @@ export const api = {
 	/** Card taps: answers (or dismissals) to the questions of message `askId`. The reply goes to the asker only. */
 	answerQuestions: (askId: string, answers: AnswerInput[], from: string) =>
 		post<{ id: string; sentAt: string }>(`/api/messages/${encodeURIComponent(askId)}/answers`, { from, answers }),
+	/** The read-only Monday sprint view; 501 when the board is off. `query` comes from `sprintApiQuery`. */
+	sprint: (query: string) => get<SprintView>(`/api/board/sprint${query}`),
 	waiting: (name: string) => get<WaitingLists>(`/api/members/${encodeURIComponent(name)}/waiting`),
 	/** Raw bytes, not JSON; `from` is replaced by the signed-in member when the dashboard knows who that is. */
 	uploadAttachment: async (blob: Blob, name: string, from: string): Promise<StagedAttachment> => {

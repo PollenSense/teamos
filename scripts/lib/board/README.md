@@ -104,3 +104,31 @@ U+2028, U+2029) into one line end. `parseThread` is strict: a line that belongs 
 `writeThread` never overwrites a damaged thread, whatever hash the caller read. Same write rules as every other file
 (`expect: 'new'` or the hash read, an identical text is not a write, nothing in a dry run); in a real run the issue must
 have its file. Unknown keys of the meta object are kept on a rewrite.
+
+## Sprint view (`sprint.mjs`, `sprint-source.mjs`)
+
+Read-only view for the Monday meeting: one row per person and per agent with what is **active**, what is **waiting** and
+what was **done** in the last `days` (default 14, at most 90), plus the items that look **stuck**. Shown in the dashboard
+at `#/sprint` (filters in the link: `?person=a,b&days=14&stuck=1`), served by `GET /api/board/sprint?person=&days=`
+(501 when the board is not configured, 400 on a bad query).
+
+- `sprint.mjs` (`buildSprint`) is pure: the caller passes the board index entries, `members.json` and each member's open
+  todos; nothing in it reads a file, the clock or the network. Issues: `statusType` started = active, started with an open
+  `blockedBy` = waiting, `completed` inside the window = done. Todos: `status: "blocked"` = waiting, anything else = active.
+- Stuck = active and unchanged for 7 days or more, or waiting more than 14 whole days (`stuckDays`, `blockedDays`; so in
+  effect from day 15). Both ages count from the item's last change (`updated`), not from when it became blocked: a
+  comment on a blocked issue restarts its count. Todos have no
+  `updatedAt` yet, so their age counts from the time in their id and they are **never** marked stuck (an old todo may have
+  changed yesterday). A `blockedBy` that names an issue by an old id (left by a moved issue) does not count as an open
+  blocker. Finished todos leave their file, so todos never show as done. Both are known limits until the task
+  tools record `updatedAt` and a done history.
+- `sprint-source.mjs` (`createSprintReader`) reads the index, `members.json` and each active member's `todo.json` itself
+  (the tasks adapter may rewrite a file while it normalises it); a damaged todo file hides that member's todos, not the
+  page; a damaged `members.json` shows the board issues without member rows (the parse error, which can quote the
+  file, is not passed on). It never writes a board or todo file (refreshing the index may save the index cache in
+  `team/.logs/board/`) and never calls Linear.
+- Rows: members first (people, then agents), then other assignees by name; inside a row, stuck items first, then
+  priority, then age.
+
+Tests: `node --test scripts/lib/board/sprint.test.mjs scripts/lib/board/sprint-source.test.mjs`; the page helpers and the
+route are in `ui/test/sprint-view.test.ts` and `ui/test/sprint-route.test.ts` (`npm test` in `ui/`).
