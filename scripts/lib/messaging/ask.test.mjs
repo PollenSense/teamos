@@ -75,13 +75,16 @@ test('an unknown ask value is refused', async () => {
 	});
 });
 
-test('a decide without default or defaultBy, or with a bad or past defaultBy, is refused', async () => {
+test('PollenSense: a decide needs no default or defaultBy (stored, ignored); a bad one is still refused', async () => {
 	await withTeam(async (adapter) => {
-		await rejects(adapter.sendMessage(decide({ default: undefined })), /needs `default`/);
-		await rejects(adapter.sendMessage(decide({ default: '  ' })), /needs `default`/);
-		await rejects(adapter.sendMessage(decide({ defaultBy: undefined })), /needs `defaultBy`/);
+		const { id: noDefault } = await adapter.sendMessage(decide({ default: undefined, defaultBy: undefined }));
+		const msg = await adapter.readMessage(noDefault);
+		assert.equal(msg.ask, 'decide');
+		assert.equal(msg.default, undefined);
+		assert.equal(msg.defaultBy, undefined);
+		// A past date is stored like any other: nothing goes ahead on it here.
+		await adapter.sendMessage(decide({ defaultBy: isoDate(-1) }));
 		await rejects(adapter.sendMessage(decide({ defaultBy: 'next friday' })), /must be an ISO date/);
-		await rejects(adapter.sendMessage(decide({ defaultBy: isoDate(-1) })), /already passed/);
 		await rejects(adapter.sendMessage(decide({ default: 'x'.repeat(301) })), /one line/);
 	});
 });
@@ -89,7 +92,7 @@ test('a decide without default or defaultBy, or with a bad or past defaultBy, is
 test('a decide to agents only, or default on an fyi, is refused', async () => {
 	await withTeam(async (adapter) => {
 		await rejects(adapter.sendMessage(decide({ to: ['Bo'] })), /no recipient is human/);
-		await rejects(adapter.sendMessage(decide({ ask: 'fyi' })), /only apply to ask: "decide"/);
+		await rejects(adapter.sendMessage(decide({ ask: 'fyi' })), /only apply to a decide/);
 	});
 });
 
@@ -109,7 +112,7 @@ test('a valid decide is stored and delivered to the human inbox', async () => {
 	});
 });
 
-test('an fyi skips the human inbox but reaches agent inboxes', async () => {
+test('PollenSense: an fyi stays in the human inbox (its FYI section) and reaches agent inboxes', async () => {
 	await withTeam(async (adapter) => {
 		const { id } = await adapter.sendMessage({
 			from: 'Ada',
@@ -118,15 +121,10 @@ test('an fyi skips the human inbox but reaches agent inboxes', async () => {
 			body: 'done',
 			ask: 'fyi',
 		});
-		assert.deepEqual(await adapter.listInbox('Nate'), []);
-		assert.deepEqual(
-			(await adapter.listArchives('Nate')).map((m) => m.id),
-			[id],
-		);
-		assert.deepEqual(
-			(await adapter.listInbox('Bo')).map((m) => m.id),
-			[id],
-		);
+		assert.deepEqual((await adapter.listInbox('Nate')).map((m) => m.id), [id]);
+		assert.deepEqual(await adapter.listArchives('Nate'), []);
+		assert.deepEqual((await adapter.listInbox('Bo')).map((m) => m.id), [id]);
+		assert.equal((await adapter.readMessage(id)).fyi, true);
 	});
 });
 
@@ -165,37 +163,25 @@ test('a human reply anywhere down the thread resolves the decide and files it', 
 	});
 });
 
-test('resolves: the sender may close an overdue decide; it is filed quietly and threads under it', async () => {
+test('PollenSense: resolves is off; an overdue decide stays open and in the inbox', async () => {
 	await withTeam(async (adapter, dir) => {
 		const q = await overdueDecide(adapter, dir);
-		const { id } = await adapter.sendMessage({ from: 'Ada', to: ['Nate'], body: 'Applied the default.', resolves: q });
-		const note = await adapter.readMessage(id);
-		assert.equal(note.replyTo, q);
-		assert.equal(note.subject, 'Re: Drop the legacy importer?');
-		assert.equal(note.resolves, q);
-		const closed = await adapter.readMessage(q);
-		assert.equal(closed.resolvedBy, id);
-		assert.equal(closed.resolution, 'default-applied');
-		assert.deepEqual(await adapter.listInbox('Nate'), []);
 		await rejects(
-			adapter.sendMessage({ from: 'Ada', to: ['Nate'], body: 'again', resolves: q }),
-			/already resolved/,
+			adapter.sendMessage({ from: 'Ada', to: ['Nate'], body: 'Applied the default.', resolves: q }),
+			/`resolves` is off/,
 		);
+		assert.equal((await adapter.readMessage(q)).resolvedBy, undefined);
+		assert.deepEqual((await adapter.listInbox('Nate')).map((m) => m.id), [q]);
 	});
 });
 
-test('resolves is refused before defaultBy, from someone else, or on a non-decide', async () => {
-	await withTeam(async (adapter, dir) => {
+test('PollenSense: resolves is refused whatever it points at', async () => {
+	await withTeam(async (adapter) => {
 		const { id: early } = await adapter.sendMessage(decide());
-		await rejects(
-			adapter.sendMessage({ from: 'Ada', to: ['Nate'], body: 'x', resolves: early }),
-			/not due until after/,
-		);
-		const late = await overdueDecide(adapter, dir);
-		await rejects(adapter.sendMessage({ from: 'Bo', to: ['Nate'], body: 'x', resolves: late }), /only the sender/);
 		const { id: plain } = await adapter.sendMessage({ from: 'Ada', to: ['Bo'], subject: 's', body: 'b' });
-		await rejects(adapter.sendMessage({ from: 'Ada', to: ['Bo'], body: 'x', resolves: plain }), /not an ask/);
-		await rejects(adapter.sendMessage({ from: 'Ada', to: ['Bo'], body: 'x', resolves: 'nope' }), /not found/);
+		for (const target of [early, plain, 'nope']) {
+			await rejects(adapter.sendMessage({ from: 'Ada', to: ['Nate'], body: 'x', resolves: target }), /`resolves` is off/);
+		}
 	});
 });
 
@@ -207,8 +193,8 @@ test('supersedeMessage enforces ask the same way and carries it', async () => {
 			/human member/,
 		);
 		await rejects(
-			adapter.supersedeMessage({ from: 'Ada', supersedes: [first], to: ['Nate'], body: 'v2', ask: 'decide' }),
-			/needs `default`/,
+			adapter.supersedeMessage({ from: 'Ada', supersedes: [first], to: ['Nate'], body: 'v2', ask: 'fyi', expectsReply: true }),
+			/means nothing is needed/,
 		);
 		const { id } = await adapter.supersedeMessage({
 			from: 'Ada',
@@ -218,8 +204,8 @@ test('supersedeMessage enforces ask the same way and carries it', async () => {
 			ask: 'fyi',
 		});
 		assert.equal((await adapter.readMessage(id)).ask, 'fyi');
-		// The superseded question left the inbox and the fyi skipped it.
-		assert.deepEqual(await adapter.listInbox('Nate'), []);
+		// The superseded question left the inbox; the fyi is in it (PollenSense keeps FYI in the inbox).
+		assert.deepEqual((await adapter.listInbox('Nate')).map((m) => m.id), [id]);
 	});
 });
 
@@ -257,16 +243,12 @@ test('a reply that adds a human who was not on the parent counts as initiated', 
 			adapter.sendMessage({ from: 'Bo', to: ['Ada'], cc: ['Nate'], replyTo: parent, body: 'sure' }),
 			/Nate is a human member not on the message you are replying to[\s\S]*counts as starting one/,
 		);
-		// The same decide validation applies.
-		await rejects(
-			adapter.sendMessage({ from: 'Bo', to: ['Nate'], replyTo: parent, body: 'Pick one?', ask: 'decide' }),
-			/needs `default`/,
-		);
 		const { id } = await adapter.sendMessage({ from: 'Bo', to: ['Ada'], cc: ['Nate'], replyTo: parent, body: 'fyi', ask: 'fyi' });
-		assert.deepEqual(await adapter.listInbox('Nate'), []);
 		assert.equal((await adapter.readMessage(id)).ask, 'fyi');
-		await adapter.sendMessage(decide({ from: 'Bo', replyTo: parent }));
 		assert.equal((await adapter.listInbox('Nate')).length, 1);
+		// Our marks count as asks: expectsReply is a decide.
+		await adapter.sendMessage({ from: 'Bo', to: ['Nate'], replyTo: parent, body: 'Pick one?', expectsReply: true });
+		assert.equal((await adapter.listInbox('Nate')).length, 2);
 	});
 });
 

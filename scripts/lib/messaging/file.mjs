@@ -186,6 +186,17 @@ function recipientsOf(msg) {
 
 export const ASK_VALUES = ['decide', 'fyi'];
 
+/**
+ * PollenSense: an explicit `ask` also sets the matching mark, so the inbox
+ * sections (which read marks) treat it the same: decide without cards =
+ * expectsReply, fyi = fyi. A decide with cards needs no mark (the cards count).
+ */
+export function askMarks(marks, ask, questions) {
+	if (ask === 'fyi') return { fyi: true };
+	if (ask === 'decide' && !questions?.length) return { expectsReply: true };
+	return marks;
+}
+
 /** Longest `default` accepted. It is a one-line summary; the reasoning goes in the body. */
 const MAX_DEFAULT_LENGTH = 300;
 
@@ -221,9 +232,9 @@ export function isOverdue(msg, now = Date.now()) {
 
 const ASK_HOW_TO = [
 	'Pick one:',
-	'- `ask: "decide"` — you need exactly one decision from them. Make the body standalone: what this is, where it lives (ticket path, file, message id, commit), what has happened so far, why it matters now, and the options. Also pass `default` (what you will do if they don\'t answer, one line) and `defaultBy` (ISO date, e.g. "2026-11-20", after which you go ahead with the default).',
-	'- `ask: "fyi"` — nothing is needed from them. It goes to their FYI digest, not their inbox. Send these sparingly; most status belongs in your own docs or with teammates.',
-	'Replies (`replyTo` set) need no `ask`, unless they add a human who was not on the parent message: that counts as starting a thread.',
+	'- a decide: you need something from them. Ask it as question cards (`questions`, one card per decision), or for an open question pass `expectsReply: true` (or `ask: "decide"`). Make the body standalone: what this is, where it lives, what has happened so far, why it matters now. Nothing goes ahead on silence: an unanswered decide waits, so park the item.',
+	'- an fyi: nothing is needed from them. Pass `fyi: true` (or `ask: "fyi"`). It lands in the FYI section of their inbox. Send these sparingly; most status belongs in your own docs or with teammates.',
+	'Replies (`replyTo` set) need neither, unless they add a human who was not on the parent message: that counts as starting a thread.',
 ].join('\n');
 
 export class FileMessagingAdapter {
@@ -531,6 +542,26 @@ export class FileMessagingAdapter {
 		if (fields.ask !== undefined && !ASK_VALUES.includes(fields.ask)) {
 			fail(`ask must be "decide" or "fyi", not ${JSON.stringify(fields.ask)}.\n${ASK_HOW_TO}`);
 		}
+		// PollenSense: our marks are the same asks under older names. A question
+		// card, `expectsReply: true` or an @tag of a person is a decide; `fyi: true`
+		// is an fyi. They satisfy the rule below, and an explicit `ask` must agree.
+		validateMarks({ fyi: msg.fyi, expectsReply: msg.expectsReply }); // a bad mark says so before the ask rule does
+		const hasCards = Array.isArray(msg.questions) && msg.questions.length > 0;
+		const tagsHuman = (msg.mentions ?? []).some((m) => humans.has(m));
+		const markAsk = hasCards || msg.expectsReply === true || tagsHuman ? 'decide' : msg.fyi === true ? 'fyi' : undefined;
+		if (fields.ask && markAsk && fields.ask !== markAsk) {
+			fail(
+				fields.ask === 'fyi'
+					? 'ask: "fyi" means nothing is needed, but this message asks something (question cards or expectsReply). Drop one of them.'
+					: 'ask: "decide" asks for something, but this message is marked fyi. Drop one of them.',
+			);
+		}
+		const effectiveAsk = fields.ask || markAsk;
+		if (fields.resolves !== undefined) {
+			// PollenSense: defaults are off. Nothing goes ahead on silence, so an
+			// agent never closes a question by applying its default.
+			fail(`\`resolves\` is off here: nothing goes ahead on silence, so an unanswered question waits. Park the item, or supersede the question with an fyi saying it is moot.`);
+		}
 		// A `resolves` threads under its question, so it is a reply too.
 		const parentId = replyTo || fields.resolves;
 		// Adding a human to an existing thread counts as starting one: a reply
@@ -542,7 +573,7 @@ export class FileMessagingAdapter {
 			const onParent = new Set(parent ? [parent.from, ...recipientsOf(parent)] : []);
 			newHumans = humanRecipients.filter((r) => !onParent.has(r));
 		}
-		if (newHumans.length > 0 && !fields.ask) {
+		if (newHumans.length > 0 && !effectiveAsk) {
 			const who = `${newHumans.join(', ')} ${newHumans.length === 1 ? 'is a human member' : 'are human members'}`;
 			fail(
 				parentId
@@ -550,55 +581,33 @@ export class FileMessagingAdapter {
 					: `${who}, and a new message to a human must say what it wants from them.\n${ASK_HOW_TO}`,
 			);
 		}
-		if (fields.ask === 'decide') {
-			if (humanRecipients.length === 0) {
-				fail('ask: "decide" is for a question to a human member, and no recipient is human. Drop `ask` for mail between agents.');
-			}
-			if (!fields.default) {
-				fail('ask: "decide" needs `default`: one line saying what you will do if there is no answer. Silence means the default goes ahead, so nobody waits.');
-			}
-			if (fields.default.length > MAX_DEFAULT_LENGTH) {
+		if (fields.ask === 'decide' && humanRecipients.length === 0) {
+			fail('ask: "decide" is for a question to a human member, and no recipient is human. Drop `ask` for mail between agents.');
+		}
+		// PollenSense: `default` and `defaultBy` are optional, stored and ignored
+		// (POLLENSENSE-CHANGES.md). They are still checked for shape, so a later
+		// switch-on does not meet garbage.
+		if (fields.default !== undefined || fields.defaultBy !== undefined) {
+			if (effectiveAsk !== 'decide') fail('`default` and `defaultBy` only apply to a decide (ask: "decide", a question card or expectsReply). Drop them.');
+			if (fields.default !== undefined && fields.default.length > MAX_DEFAULT_LENGTH) {
 				fail(`\`default\` is ${fields.default.length} characters; keep it to one line (${MAX_DEFAULT_LENGTH} at most) and put the reasoning in the body.`);
 			}
-			if (!fields.defaultBy) {
-				fail('ask: "decide" needs `defaultBy`: an ISO date (e.g. "2026-11-20") after which the default goes ahead if there is no answer.');
-			}
-			const deadline = defaultDeadline(fields.defaultBy);
-			if (!Number.isFinite(deadline)) {
+			if (fields.defaultBy !== undefined && !Number.isFinite(defaultDeadline(fields.defaultBy))) {
 				fail(`\`defaultBy\` must be an ISO date such as "2026-11-20" or "2026-11-20T17:00:00Z", not ${JSON.stringify(fields.defaultBy)}.`);
 			}
-			if (deadline <= Date.now()) {
-				fail(`\`defaultBy\` ${fields.defaultBy} has already passed. Give the human a real chance to answer: pick a date in the future.`);
-			}
-		} else if (fields.default !== undefined || fields.defaultBy !== undefined) {
-			fail('`default` and `defaultBy` only apply to ask: "decide". Drop them, or make this a decide.');
 		}
 
-		if (fields.resolves !== undefined) {
-			const target = await this._readRawMessage(fields.resolves).catch(() => null);
-			if (!target) fail(`resolves: message ${fields.resolves} not found.`);
-			if (target.ask !== 'decide') fail(`resolves: ${fields.resolves} is not an ask: "decide" message, so there is nothing to resolve.`);
-			if (target.resolvedBy) fail(`resolves: ${fields.resolves} is already resolved by ${target.resolvedBy}.`);
-			if (target.from !== from) {
-				fail(`resolves: ${fields.resolves} was asked by ${target.from}; only the sender (or a human recipient, by replying) can resolve it.`);
-			}
-			if (!isOverdue(target)) {
-				fail(`resolves: the default for ${fields.resolves} is not due until after ${target.defaultBy}. Wait for an answer until then. If the question is moot, supersede it with an ask: "fyi" saying so.`);
-			}
-		}
 		return fields;
 	}
 
 	/**
-	 * Deliver to each recipient. An FYI, or a note that a default was applied,
-	 * needs nothing from a human, so it goes straight to their archives: it
-	 * stays in the record and the digest but never reads as waiting on them.
+	 * Deliver to each recipient's inbox. Upstream files an agent's FYI straight
+	 * to a human's archives; this fork keeps it in the inbox's FYI section.
 	 */
 	async _deliver(msg, humans) {
-		const quiet = !humans.has(msg.from) && (msg.ask === 'fyi' || !!msg.resolves);
+		// PollenSense (Van, inma q1): FYI stays in the inbox's FYI section; nothing is filed to archives on send.
 		for (const recipient of [...new Set([...msg.to, ...(msg.cc ?? [])])]) {
-			const box = quiet && humans.has(recipient) ? 'archives' : 'inbox';
-			await this._appendToMailbox(recipient, box, msg.id);
+			await this._appendToMailbox(recipient, 'inbox', msg.id);
 		}
 		await this._appendToMailbox(msg.from, 'sent', msg.id);
 	}
@@ -631,7 +640,8 @@ export class FileMessagingAdapter {
 			seen.add(cur);
 			const node = await this._readRawMessage(cur).catch(() => null);
 			if (!node) return;
-			if (node.ask === 'decide' && !node.resolvedBy && !node.supersededBy && recipientsOf(node).includes(msg.from)) {
+			// PollenSense: a message with question cards closes through answers, not a plain reply.
+			if (node.ask === 'decide' && !node.questions?.length && !node.resolvedBy && !node.supersededBy && recipientsOf(node).includes(msg.from)) {
 				await this._resolve(node, msg.id, 'answered', humans);
 				return;
 			}
@@ -653,12 +663,12 @@ export class FileMessagingAdapter {
 		if (!Array.isArray(to) || to.length === 0) throw new Error('sendMessage: to is required');
 		if (body == null) throw new Error('sendMessage: body is required');
 
-		const tagged = await this._applyMentions({ from, to, cc, body, fyi, tags });
+		const tagged = await this._applyMentions({ from, to, cc, body, fyi: fyi === true || args.ask === 'fyi', tags });
 		cc = tagged.cc;
 		await this._validateParties('sendMessage', from, to, cc);
 		const humans = await this.humanMembers();
 		const effort = this._checkEffort('sendMessage', from, effortArg, humans);
-		const ask = await this._checkAsk('sendMessage', { ...args, cc, replyTo }, humans);
+		const ask = await this._checkAsk('sendMessage', { ...args, cc, replyTo, mentions: tagged.mentions }, humans);
 		// A resolution threads under the question it closes.
 		if (ask.resolves && !replyTo) replyTo = ask.resolves;
 
@@ -679,7 +689,7 @@ export class FileMessagingAdapter {
 		const checkedQuestions = validateQuestions(questions, { to, cc: cc ?? [], from });
 		const checkedAnswers = parseAnswers(answers);
 		if (checkedAnswers) await this._checkAnswers(checkedAnswers, { from, replyTo });
-		const marks = validateMarks({ fyi, expectsReply });
+		const marks = askMarks(validateMarks({ fyi, expectsReply }), ask.ask, checkedQuestions);
 
 		const id = makeMessageId();
 		const sentAt = new Date().toISOString();
@@ -746,12 +756,12 @@ export class FileMessagingAdapter {
 		if (!Array.isArray(to) || to.length === 0) throw new Error('supersedeMessage: to is required');
 		if (body == null) throw new Error('supersedeMessage: body is required');
 
-		const tagged = await this._applyMentions({ from, to, cc, body, fyi, tags });
+		const tagged = await this._applyMentions({ from, to, cc, body, fyi: fyi === true || args.ask === 'fyi', tags });
 		cc = tagged.cc;
 		await this._validateParties('supersedeMessage', from, to, cc);
 		const humans = await this.humanMembers();
 		const effort = this._checkEffort('supersedeMessage', from, effortArg, humans);
-		const ask = await this._checkAsk('supersedeMessage', { ...args, cc }, humans);
+		const ask = await this._checkAsk('supersedeMessage', { ...args, cc, mentions: tagged.mentions }, humans);
 		if (ask.resolves) {
 			throw new MessageValidationError('supersedeMessage: `resolves` is not allowed here. Send it with send_message as a reply to the question.');
 		}
@@ -814,7 +824,7 @@ export class FileMessagingAdapter {
 		const checkedQuestions = validateQuestions(questions, { to, cc: cc ?? [], from });
 		const checkedAnswers = parseAnswers(answers);
 		if (checkedAnswers) await this._checkAnswers(checkedAnswers, { from, replyTo });
-		const marks = validateMarks({ fyi, expectsReply });
+		const marks = askMarks(validateMarks({ fyi, expectsReply }), ask.ask, checkedQuestions);
 
 		const id = makeMessageId();
 		const sentAt = new Date().toISOString();
