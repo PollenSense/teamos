@@ -57,6 +57,9 @@ describe('sprint view page helpers', () => {
 		assert.deepEqual(f, { people: ['ok', 'user:abc'], stuckOnly: false });
 		assert.deepEqual(parseSprintFilter({ person: ':unassigned,unassigned,:x' }).people, [UNASSIGNED, 'unassigned'], 'the unassigned key passes; other colon names do not');
 		assert.equal(personLabel(UNASSIGNED), 'unassigned');
+		const back = parseSprintFilter(Object.fromEntries(new URLSearchParams(sprintHash({ people: [UNASSIGNED, 'unassigned'], stuckOnly: false }).split('?')[1])));
+		assert.deepEqual(back.people, [UNASSIGNED, 'unassigned'], 'the bucket key survives the link');
+		assert.equal(sprintApiQuery({ people: [UNASSIGNED], stuckOnly: false }), '?person=%3Aunassigned');
 		assert.equal(personLabel('unassigned'), 'unassigned');
 		assert.equal(personLabel('linear:Pat'), 'linear:Pat');
 		assert.equal(parseSprintFilter({ days: '91' }).days, undefined);

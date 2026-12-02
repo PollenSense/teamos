@@ -31,7 +31,7 @@ const current = $derived(view !== null && viewQuery === apiQuery ? view : null);
 const rows = $derived(current ? visibleRows(current, filter) : []);
 // A link may carry any window from 1 to 90 days; show it in the selector too.
 const dayChoices = $derived(
-	[...new Set<number>([...SPRINT_DAY_CHOICES, filter.days ?? view?.days ?? 14])].sort((a, b) => a - b),
+	[...new Set<number>([...SPRINT_DAY_CHOICES, filter.days ?? current?.days ?? 14])].sort((a, b) => a - b),
 );
 
 $effect(() => {
@@ -111,7 +111,7 @@ function meta(item: SprintItem, section: string): string {
 	<div class="controls no-print">
 		<label>
 			Window
-			<select value={String(filter.days ?? view?.days ?? 14)} onchange={(e) => go({ days: Number(e.currentTarget.value) })}>
+			<select value={String(filter.days ?? current?.days ?? 14)} onchange={(e) => go({ days: Number(e.currentTarget.value) })}>
 				{#each dayChoices as d}
 					<option value={String(d)}>{d} days</option>
 				{/each}
@@ -133,7 +133,7 @@ function meta(item: SprintItem, section: string): string {
 	{#if error}
 		<p class="error">{error}</p>
 	{:else if !current}
-		<p class="muted">{loading || view ? 'Loading…' : ''}</p>
+		<p class="muted">{loading ? 'Loading…' : ''}</p>
 	{:else if rows.length === 0}
 		<p class="muted">{filter.stuckOnly ? 'Nothing is stuck.' : 'Nothing active, waiting or done in this window.'}</p>
 	{:else}
