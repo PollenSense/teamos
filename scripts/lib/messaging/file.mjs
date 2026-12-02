@@ -171,18 +171,21 @@ function recipientsOf(msg) {
 // not need them. So a message an agent *initiates* to a human (no `replyTo`)
 // must say what it wants:
 //
-//   ask: decide — one standalone question. Carries `default` (what happens if
-//                 the human says nothing) and `defaultBy` (when it happens).
-//                 Silence means the default goes ahead; nobody waits.
-//   ask: fyi    — no attention needed. Delivered to the human's archives, not
-//                 their inbox, and shown in the dashboard's FYI digest.
+//   ask: decide — something is needed from them. Upstream adds `default` and
+//                 `defaultBy` and lets the default go ahead on silence.
+//   ask: fyi    — no attention needed.
+//
+// PollenSense (POLLENSENSE-CHANGES.md): question cards, `expectsReply` or an
+// @tag of a person make a message a decide, and `fyi` makes it an fyi; an
+// explicit `ask` must agree. `default`/`defaultBy` are optional, stored and
+// ignored; `resolves` is refused (nothing goes ahead on silence); an fyi stays
+// in the inbox. A decide without cards closes (resolvedBy is written onto it)
+// when a human recipient replies in its thread; one with cards closes when its
+// questions are answered.
 //
 // Replies are conversational and need no `ask`, unless they add a human who
-// wasn't on the parent: that counts as starting a thread. Messages from a human are not
-// checked. Messages written before this rule have no `ask` and read as
-// untagged. A `decide` closes (resolvedBy is written onto it) when a human
-// recipient replies in its thread, or when its sender sends a message with
-// `resolves: <id>` once `defaultBy` has passed, saying the default was applied.
+// wasn't on the parent: that counts as starting a thread. Messages from a
+// human are not checked. Messages written before this rule read as untagged.
 
 export const ASK_VALUES = ['decide', 'fyi'];
 

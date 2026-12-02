@@ -304,7 +304,7 @@ const BASE_TOOLS = [
 	{
 		name: 'send_message',
 		description:
-			'Send a message to one or more team members. Behaves like email: targets multiple parties, carries a subject, can reference a preceding message via replyTo. Cost scales with length × recipients — keep messages tight, especially on broad threads. Before composing to a recipient set you have already messaged this cycle, call list_sent({ to: [...] }) and prefer supersede_message to consolidate over stacking another message on the same topic. A new thread to a human member must carry ask ("decide" with default + defaultBy, or "fyi"); see teamos/docs/messages.md.',
+			'Send a message to one or more team members. Behaves like email: targets multiple parties, carries a subject, can reference a preceding message via replyTo. Cost scales with length × recipients — keep messages tight, especially on broad threads. Before composing to a recipient set you have already messaged this cycle, call list_sent({ to: [...] }) and prefer supersede_message to consolidate over stacking another message on the same topic. A new thread to a human member must say what it wants: a decide (question cards, expectsReply: true, or ask: "decide") or an fyi (fyi: true or ask: "fyi"); see teamos/docs/messages.md.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -335,21 +335,16 @@ const BASE_TOOLS = [
 					type: 'string',
 					enum: ['decide', 'fyi'],
 					description:
-						'What a message to a human member wants from them. Required when you start a new thread (no replyTo) with a human in to/cc, or reply adding a human who was not on the parent; other replies need none. "decide": exactly one standalone question, with default + defaultBy. "fyi": no attention needed; it goes to their FYI digest, not their inbox. Send fyi sparingly.',
+						'What a message to a human member wants from them, as an alternative to the marks. A new thread (no replyTo) with a human in to/cc, or a reply adding a human who was not on the parent, must be a decide or an fyi; question cards, expectsReply: true or an @tag of a person already make it a decide, and fyi: true makes it an fyi. An explicit ask must agree with those marks and sets the matching one. "decide": you need something from them; it waits for their answer (nothing goes ahead on silence). "fyi": nothing is needed; it lands in the FYI section of their inbox. Send fyi sparingly.',
 				},
 				default: {
 					type: 'string',
-					description: 'ask "decide" only (required there): one line saying what you will do if the human does not answer.',
+					description: 'Optional, decide only: one line saying what you would do if the human does not answer. Stored but not acted on: nothing goes ahead on silence here.',
 				},
 				defaultBy: {
 					type: 'string',
 					description:
-						'ask "decide" only (required there): ISO date (e.g. "2026-11-20") after which you go ahead with the default if there is no answer. A bare date runs to the end of that day, UTC.',
-				},
-				resolves: {
-					type: 'string',
-					description:
-						'Id of a "decide" you sent whose defaultBy has passed with no answer: this message says you applied the default and closes it. It threads under the question and is filed to the human\'s archives, not their inbox.',
+						'Optional, decide only: ISO date (e.g. "2026-11-20") by which an answer would help. Stored but not acted on: the question stays open until a person answers it.',
 				},
 			},
 			required: ['to', 'body'],
@@ -398,16 +393,16 @@ const BASE_TOOLS = [
 					type: 'string',
 					enum: ['decide', 'fyi'],
 					description:
-						'What a message to a human member wants from them. Required when you start a new thread (no replyTo) with a human in to/cc, or reply adding a human who was not on the parent; other replies need none. "decide": exactly one standalone question, with default + defaultBy. "fyi": no attention needed; it goes to their FYI digest, not their inbox. Send fyi sparingly.',
+						'What a message to a human member wants from them, as an alternative to the marks. A new thread (no replyTo) with a human in to/cc, or a reply adding a human who was not on the parent, must be a decide or an fyi; question cards, expectsReply: true or an @tag of a person already make it a decide, and fyi: true makes it an fyi. An explicit ask must agree with those marks and sets the matching one. "decide": you need something from them; it waits for their answer (nothing goes ahead on silence). "fyi": nothing is needed; it lands in the FYI section of their inbox. Send fyi sparingly.',
 				},
 				default: {
 					type: 'string',
-					description: 'ask "decide" only (required there): one line saying what you will do if the human does not answer.',
+					description: 'Optional, decide only: one line saying what you would do if the human does not answer. Stored but not acted on: nothing goes ahead on silence here.',
 				},
 				defaultBy: {
 					type: 'string',
 					description:
-						'ask "decide" only (required there): ISO date (e.g. "2026-11-20") after which you go ahead with the default if there is no answer. A bare date runs to the end of that day, UTC.',
+						'Optional, decide only: ISO date (e.g. "2026-11-20") by which an answer would help. Stored but not acted on: the question stays open until a person answers it.',
 				},
 			},
 			required: ['supersedes', 'to', 'body'],
@@ -815,7 +810,7 @@ async function handleToolCall(name, args) {
 	await checkIdentity(name, args);
 	switch (name) {
 		case 'send_message': {
-			const { to, subject, body, cc, replyTo, projectCode, questions, answers, fyi, expectsReply, effort, ask, defaultBy, resolves } = args;
+			const { to, subject, body, cc, replyTo, projectCode, questions, answers, fyi, expectsReply, effort, ask, defaultBy } = args;
 			const { id, sentAt, questionsAppended, mentioned, addedToCc } = await adapter.sendMessage({
 				from: resolveMember(args),
 				to,
@@ -827,7 +822,6 @@ async function handleToolCall(name, args) {
 				ask,
 				default: args.default,
 				defaultBy,
-				resolves,
 				effort,
 				attachments: attachmentItems(args),
 				questions,

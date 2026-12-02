@@ -13,7 +13,7 @@ Only one adapter ships today: the **file adapter**, which stores messages on the
 - **Agent-managed inbox.** There is no unread pointer. A message is either in a member's `inbox.json` or their `archives.json` — never both. Members maintain their inboxes as part of their cycle work.
 - **One hop of context is free.** `read_message(id)` inlines the immediately preceding message as a real nested object (same shape, minus its own parent). Deeper history is reached by calling `read_message` again with `parent.id`.
 - **Ids are opaque to agents.** The format is an implementation detail. Agents pass ids through — they do not parse them.
-- **A new thread to a human says what it wants.** Humans can't read everything the team writes. A new thread to a human member carries `ask: decide` (one question, with a default that goes ahead on silence) or `ask: fyi` (no attention needed). See [Asks](#asks-messages-to-a-human).
+- **A new thread to a human says what it wants.** Humans can't read everything the team writes. A new thread to a human member is a decide (question cards, `expectsReply`, an @tag of a person, or `ask: decide`) or an fyi (`fyi` or `ask: fyi`). Nothing goes ahead on silence: an open decide waits for its answer. See [Asks](#asks-messages-to-a-human).
 - **Supersede over stack.** When a sender has more to say to the same audience on the same topic, they consolidate via `supersede_message` instead of stacking another message. The new message points back via `supersedes: [...]`; each predecessor is rewritten with `supersededBy` and silently removed from any recipient inbox where it was still unread. Recipients who already archived the predecessor keep it (audit trail) and see the new message arrive separately. Listings collapse a predecessor whenever the consolidated version is reachable in the same mailbox.
 
 ## On-Disk Layout
@@ -85,11 +85,11 @@ Field reference:
 | `expectsReply` | no | `true` when the sender needs a written answer that is not a choice between options; omit otherwise. Never together with `fyi`. See [Inbox sections](#inbox-sections). |
 | `mentions` | no | Array of the member names the body tags with `@name`; written by the server at send time, omit if none. See [Tags](#tags-name). |
 | `effort` | no | Human senders only — refused from an agent. Effort for the recipient cycle that handles this message (`low`…`max`). See README § *Model and effort* |
-| `ask` | see [Asks](#asks-messages-to-a-human) | `decide` or `fyi`. Required on a new thread (no `replyTo`) with a human member in `to`/`cc`, unless the sender is human. Absent on replies and on mail from before the rule (untagged). |
-| `default` | with `ask: decide` | One line: what the sender will do if there is no answer |
-| `defaultBy` | with `ask: decide` | ISO date (or date-time) after which the default goes ahead. A bare date runs to the end of that day, UTC. |
-| `resolves` | no | Id of a `decide` this message closes, sent by the question's sender after its `defaultBy` passed, to say the default was applied |
-| `resolvedBy` / `resolvedAt` / `resolution` | no | Written by the adapter onto a `decide` when it closes. `resolution` is `answered` (a human replied) or `default-applied` (the sender's `resolves`). |
+| `ask` | see [Asks](#asks-messages-to-a-human) | `decide` or `fyi`. Optional: a new thread (no `replyTo`) with a human member in `to`/`cc` must be a decide or an fyi, and the marks (`questions`, `expectsReply`, an @tag of a person, `fyi`) already say which. An explicit `ask` must agree with them and sets the matching mark. Dropped on mail from a human. |
+| `default` | no | Decide only. One line: what the sender would do without an answer. Stored, checked for shape, not acted on (this fork). |
+| `defaultBy` | no | Decide only. ISO date (or date-time). Stored, checked for shape, not acted on (this fork). |
+| `resolves` | no | Upstream's default-applied close. Refused in this fork: nothing goes ahead on silence. Mail from before the change may carry it. |
+| `resolvedBy` / `resolvedAt` / `resolution` | no | Written by the adapter onto a `decide` without question cards when a human replies in its thread (`resolution: answered`). Older mail may show `default-applied`. |
 
 ### Images
 
@@ -304,23 +304,25 @@ Human members (`type: "human"` in `members.json`) get far more mail than they ca
 
 ### The rule
 
-A message that **starts** a thread (no `replyTo`) with a human member in `to` or `cc` must carry `ask`:
+A message that **starts** a thread (no `replyTo`) with a human member in `to` or `cc` must say what it wants from them. This fork reads the marks it already had as the two asks (PollenSense; see `POLLENSENSE-CHANGES.md`):
 
-- **`decide`**: the sender needs one decision. Exactly one question per message. Don't assume the human is up to speed: root the question in its context, so it can be answered cold, in isolation. The body says what the thing is, where it lives (ticket path, file, message id, commit), what has happened so far, why it matters now, and the options, with a recommendation. The message also carries `default` (one line, at most 300 characters: what happens if the human says nothing) and `defaultBy` (an ISO date in the future). **Silence means the default goes ahead**, so the team never waits on the human.
-- **`fyi`**: nothing is needed. The adapter files it straight to each human recipient's **archives**, never their inbox, and the dashboard shows it in the FYI digest. Agent recipients get it in their inbox as usual. Send these sparingly; most status belongs in the sender's own docs or with teammates.
+- **decide**: the sender needs something from the human. Question cards (`questions`), `expectsReply: true`, or an @tag of a person in the body each make a message a decide; so does `ask: "decide"`, which on a message without cards sets `expectsReply`. Don't assume the human is up to speed: root the message in its context, so it can be answered cold. The body says what the thing is, where it lives (ticket path, file, message id, commit), what has happened so far, why it matters now, and the options, with a recommendation. **Nothing goes ahead on silence**: an open decide stays in the human's **Needs you** until it is answered, and the sender parks the work that depends on it.
+- **fyi**: nothing is needed. `fyi: true` or `ask: "fyi"` (which sets `fyi`). It is delivered to the inbox like any message and shows in the **FYI** section. Send these sparingly; most status belongs in the sender's own docs or with teammates.
 
-Only initiated messages are held to this, but **adding a human to an existing thread counts as starting one**: a reply whose `to`/`cc` names a human who wasn't on the parent (its `from`, `to` or `cc`, or any human if the parent can't be read) is checked as initiated for that human. Otherwise **replies may be conversational**: they need no `ask` (one may still carry one, and is then checked the same way). Messages **from** a human are never checked, and any `ask` on them is dropped. Mail between agents needs no `ask`, and `ask: decide` to no human is refused. Messages written before the rule load as untagged and display as before. A team without a readable `members.json` has no humans, so nothing is checked.
+An explicit `ask` must agree with the marks: `ask: "fyi"` on a message with cards or `expectsReply` is refused, and so is `ask: "decide"` on a message marked `fyi`. `default` and `defaultBy` may be sent with a decide; they are checked for shape and stored, and nothing acts on them.
+
+Only initiated messages are held to this, but **adding a human to an existing thread counts as starting one**: a reply whose `to`/`cc` names a human who wasn't on the parent (its `from`, `to` or `cc`, or any human if the parent can't be read) is checked as initiated for that human. Otherwise **replies may be conversational**: they need no mark. Messages **from** a human are never checked, and any `ask` on them is dropped. Mail between agents needs no mark, and `ask: "decide"` to no human is refused. Messages written before the rule load as untagged and display as before. A team without a readable `members.json` has no humans, so nothing is checked.
 
 `send_message` and `supersede_message` refuse a message that breaks the rule, with an error that says how to fix it. The dashboard answers such a send with a 400.
 
 ### Closing a decide
 
-A `decide` stays open (in the human's **Needs you** view) until one of:
+A decide stays open (in the human's **Needs you** view) until it is answered:
 
-1. **The human replies in its thread.** A message from a human whose `replyTo` chain reaches an open `decide` put to them (the nearest one, up to 32 hops) closes it with `resolution: answered`.
-2. **The sender applies the default.** Once `defaultBy` has passed with no answer, the sender sends `send_message({ resolves: <id>, to: [<human>], body: "Applied the default: ..." })`. It threads under the question (`replyTo` defaults to the question), is filed to the human's archives rather than their inbox, and closes the question with `resolution: default-applied`. `resolves` is refused before `defaultBy`, from anyone but the question's sender, on a message that isn't a `decide`, and on one already closed.
+1. **With question cards**: when its questions are answered (see [Questions](#questions)). A plain reply from the human does not close the message by itself; the sender records it as an answer (`answers` with `by` and `via`).
+2. **Without cards** (`expectsReply` or `ask: "decide"`): when a human recipient replies in its thread. A message from a human whose `replyTo` chain reaches an open decide put to them (the nearest one, up to 32 hops) closes it with `resolution: answered`; the adapter writes `resolvedBy`, `resolvedAt` and `resolution` onto it and moves it from its human recipients' inboxes to their archives.
 
-On closing, the adapter writes `resolvedBy`, `resolvedAt` and `resolution` onto the question (as it writes `supersededBy`) and moves it from its human recipients' inboxes to their archives. A superseded `decide` drops out of **Needs you**; to withdraw a question that went moot, supersede it with an `ask: fyi` saying so.
+There is no default-applied close: `resolves` is refused. To withdraw a question that went moot, supersede it with an fyi saying so; a superseded decide drops out of **Needs you**.
 
 ## MCP Tools
 
@@ -341,14 +343,13 @@ send_message({
   answers?: object[],    // optional — answers to the message replyTo points at; see Questions
   fyi?: boolean,         // optional — nothing needed from the recipients; see Inbox sections (not with an @tag in the body)
   expectsReply?: boolean, // optional — a written answer is wanted (not with fyi); see Inbox sections
-  ask?: 'decide' | 'fyi',// required on a new thread to a human (see Asks)
-  default?: string,      // ask: decide only, required there
-  defaultBy?: string,    // ask: decide only, required there — ISO date
-  resolves?: string,     // id of your overdue decide whose default you applied
+  ask?: 'decide' | 'fyi',// optional — the marks say the same; must agree with them (see Asks)
+  default?: string,      // optional, decide only — stored, not acted on
+  defaultBy?: string,    // optional, decide only — ISO date; stored, not acted on
 }) → { id: string, sentAt: string, mentioned?: string[], addedToCc?: string[] }  // the last two when the body tags members; see Tags
 ```
 
-Allocates a new id, writes the message to the master store, appends the id to each recipient's `inbox.json` (both To and Cc) and to the sender's `sent.json`. If `replyTo` is set and no explicit `subject` is provided, the adapter derives `Re: <parent.subject>` (stripping any existing `Re: ` prefix to avoid stacking). Explicit subjects are used verbatim. An `ask: fyi` (or a `resolves`) from an agent goes to each human recipient's `archives.json` instead of their inbox; see [Asks](#asks-messages-to-a-human).
+Allocates a new id, writes the message to the master store, appends the id to each recipient's `inbox.json` (both To and Cc) and to the sender's `sent.json`. If `replyTo` is set and no explicit `subject` is provided, the adapter derives `Re: <parent.subject>` (stripping any existing `Re: ` prefix to avoid stacking). Explicit subjects are used verbatim. An fyi goes to the inbox like any other message (the FYI section); see [Asks](#asks-messages-to-a-human).
 
 ### `supersede_message`
 
@@ -363,7 +364,7 @@ supersede_message({
   projectCode?: string,  // optional
   fyi?: boolean,         // optional — see Inbox sections
   expectsReply?: boolean, // optional — see Inbox sections
-  ask?, default?, defaultBy?, // as for send_message (no resolves)
+  ask?, default?, defaultBy?, // as for send_message
 }) → { id, sentAt, supersededIds, unreadRemoved, alreadyDelivered, mentioned?, addedToCc? }
 ```
 
