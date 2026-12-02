@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildSprint, SPRINT_DEFAULTS, todoCreatedAt } from './sprint.mjs';
+import { buildSprint, SPRINT_DEFAULTS, todoCreatedAt, UNASSIGNED } from './sprint.mjs';
 
 // Made-up members, issues and todos only (no real names, titles or ids from any board).
 const NOW = Date.parse('2026-12-07T15:00:00.000Z');
@@ -137,14 +137,16 @@ test('former people and unassigned get their own rows after members, only when t
 		issue('X-3', { assignee: 'linear:Lee', statusType: 'backlog' }),
 	];
 	const s = buildSprint({ issues, members, now: NOW });
-	assert.deepEqual(s.rows.map((r) => [r.person, r.type]), [['ana', 'human'], ['bot', 'ai'], ['linear:Pat', 'other'], ['unassigned', 'other']]);
+	assert.deepEqual(s.rows.map((r) => [r.person, r.type]), [['ana', 'human'], ['bot', 'ai'], ['linear:Pat', 'other'], [UNASSIGNED, 'other']]);
+	assert.equal(s.rows.at(-1).unassigned, true);
+	assert.ok(s.rows.slice(0, -1).every((r) => !('unassigned' in r)), 'only the unassigned row carries the flag');
 	assert.deepEqual(s.totals, { active: 2, waiting: 0, done: 0, stuck: 0 });
 });
 
 test('person filter keeps only the named rows, and the totals follow it', () => {
 	const issues = [issue('P-1', { assignee: 'ana' }), issue('P-2', { assignee: 'bot' }), issue('P-3')];
-	const s = buildSprint({ issues, members, now: NOW, options: { people: ['bot', 'unassigned'] } });
-	assert.deepEqual(s.rows.map((r) => r.person), ['bot', 'unassigned']);
+	const s = buildSprint({ issues, members, now: NOW, options: { people: ['bot', UNASSIGNED] } });
+	assert.deepEqual(s.rows.map((r) => r.person), ['bot', UNASSIGNED]);
 	assert.equal(s.totals.active, 2);
 	assert.equal(buildSprint({ issues, members, now: NOW, options: { people: [] } }).rows.length, 3, 'empty filter = everyone');
 });
@@ -206,4 +208,19 @@ test('issue priority: Linear numbers become words, 0 or anything else none; orde
 	const issues = [0, 4, 3, 'high', 2, 1].map((p, n) => issue(`R-${n}`, { assignee: 'ana', priority: p }));
 	const active = buildSprint({ issues, members, now: NOW }).rows[0].active;
 	assert.deepEqual(active.map((i) => i.priority), ['urgent', 'high', 'medium', 'low', undefined, undefined]);
+});
+
+test('an assignee or member literally named "unassigned" keeps its own row, apart from the unassigned issues', () => {
+	const withMember = [...members, { name: 'unassigned', type: 'human', active: true }];
+	const issues = [issue('U-1', { assignee: 'unassigned' }), issue('U-2'), issue('U-3', { assignee: 'linear:unassigned' })];
+	const s = buildSprint({ issues, members: withMember, now: NOW });
+	const byPerson = new Map(s.rows.map((r) => [r.person, r]));
+	assert.deepEqual(byPerson.get('unassigned').active.map((i) => i.id), ['U-1']);
+	assert.equal(byPerson.get('unassigned').member, true);
+	assert.equal(byPerson.get('unassigned').unassigned, undefined);
+	assert.deepEqual(byPerson.get(UNASSIGNED).active.map((i) => i.id), ['U-2']);
+	assert.deepEqual(byPerson.get('linear:unassigned').active.map((i) => i.id), ['U-3']);
+	assert.deepEqual(s.rows.map((r) => r.person), ['ana', 'unassigned', 'bot', 'linear:unassigned', UNASSIGNED], 'the named member ranks with the people; the bucket stays last');
+	const only = buildSprint({ issues, members: withMember, now: NOW, options: { people: ['unassigned'] } });
+	assert.deepEqual(only.rows.map((r) => r.person), ['unassigned'], 'filtering on the name does not pull in the bucket');
 });

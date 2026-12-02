@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { openBoard } from './index.mjs';
-import { buildSprint } from './sprint.mjs';
+import { buildSprint, UNASSIGNED } from './sprint.mjs';
 
 /**
  * Reads what the sprint view needs (board issues, `members.json`, each member's `todo.json`) and hands it to
@@ -10,7 +10,7 @@ import { buildSprint } from './sprint.mjs';
  * normalizes, so this reads the files itself) and never touches Linear. Returns null when the board is off, so the
  * API answers 501 exactly as for chat and logs.
  *
- * `read(query)` takes the URL's search parameters as strings: `person` (comma-separated names, repeatable) and
+ * `read(query)` takes the URL's search parameters as strings: `person` (comma-separated names, repeatable; `:unassigned` is the row of issues nobody is assigned to) and
  * `days` (1 to 90). Bad values throw an error carrying `status: 400`.
  */
 
@@ -34,7 +34,7 @@ export function parseSprintQuery(params) {
 		for (const part of raw.split(',')) {
 			const name = part.trim();
 			if (name === '') continue;
-			if (!NAME.test(name)) throw badRequest('person must be member or board names separated by commas');
+			if (name !== UNASSIGNED && !NAME.test(name)) throw badRequest('person must be member or board names separated by commas');
 			if (!people.includes(name)) people.push(name);
 		}
 	}

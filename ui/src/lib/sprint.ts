@@ -32,6 +32,8 @@ export interface SprintCounts {
 
 export interface SprintRow {
 	person: string;
+	/** The row of issues nobody is assigned to (`person` is `UNASSIGNED`). */
+	unassigned?: boolean;
 	member: boolean;
 	type: 'human' | 'ai' | 'other';
 	title?: string;
@@ -57,6 +59,14 @@ export interface SprintFilter {
 	stuckOnly: boolean;
 }
 
+/** Row key of the unassigned issues, as the server sends it; no member or board name can start with a colon. */
+export const UNASSIGNED = ':unassigned';
+
+/** The name to show for a row key. */
+export function personLabel(person: string): string {
+	return person === UNASSIGNED ? 'unassigned' : person;
+}
+
 export const SPRINT_DAY_CHOICES = [7, 14, 28] as const;
 // Same pattern as the server (`sprint-source.mjs`): member names and board names such as `linear:José#2`.
 const NAME = /^[\p{L}\p{N}][\p{L}\p{N}:_.#-]{0,63}$/u;
@@ -69,7 +79,7 @@ export function parseSprintFilter(query: Record<string, string>): SprintFilter {
 	const people: string[] = [];
 	for (const part of (query.person ?? '').split(',')) {
 		const name = part.trim();
-		if (NAME.test(name) && !people.includes(name)) people.push(name);
+		if ((name === UNASSIGNED || NAME.test(name)) && !people.includes(name)) people.push(name);
 	}
 	const text = query.days ?? '';
 	const n = /^\d{1,3}$/.test(text) ? Number(text) : NaN;

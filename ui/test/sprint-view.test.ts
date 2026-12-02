@@ -3,7 +3,9 @@ import { describe, it } from 'node:test';
 import {
 	ageLabel,
 	parseSprintFilter,
+	personLabel,
 	shortDate,
+	UNASSIGNED,
 	sprintApiQuery,
 	sprintHash,
 	visibleRows,
@@ -53,6 +55,10 @@ describe('sprint view page helpers', () => {
 	it('drops what the server would refuse, so a hand-edited link never shows an error', () => {
 		const f = parseSprintFilter({ person: 'ok,<b>,-x,user:abc', days: '0', stuck: 'yes' });
 		assert.deepEqual(f, { people: ['ok', 'user:abc'], stuckOnly: false });
+		assert.deepEqual(parseSprintFilter({ person: ':unassigned,unassigned,:x' }).people, [UNASSIGNED, 'unassigned'], 'the unassigned key passes; other colon names do not');
+		assert.equal(personLabel(UNASSIGNED), 'unassigned');
+		assert.equal(personLabel('unassigned'), 'unassigned');
+		assert.equal(personLabel('linear:Pat'), 'linear:Pat');
 		assert.equal(parseSprintFilter({ days: '91' }).days, undefined);
 		assert.equal(parseSprintFilter({ days: '90' }).days, 90);
 		assert.equal(parseSprintFilter({ days: '1' }).days, 1);

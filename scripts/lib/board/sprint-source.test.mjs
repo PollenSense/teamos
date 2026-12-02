@@ -110,6 +110,8 @@ test('query: bad person names and days answer 400; good ones parse', () => {
 	bad(`person=${Array.from({ length: 51 }, (_, i) => `p${i}`).join(',')}`);
 	assert.deepEqual(parseSprintQuery(params(`person=${Array(51).fill('ana').join(',')}`)), { people: ['ana'], days: undefined }, 'repeats count once toward the cap');
 	assert.deepEqual(parseSprintQuery(params('')), { people: [], days: undefined });
+	assert.deepEqual(parseSprintQuery(params('person=:unassigned,unassigned')), { people: [':unassigned', 'unassigned'], days: undefined }, 'the unassigned key and a name spelled the same are two people');
+	assert.throws(() => parseSprintQuery(params('person=:other')), (e) => e.status === 400, 'only the one colon key passes');
 	assert.deepEqual(parseSprintQuery(params('person=linear:jo,ana,&days=90')), { people: ['linear:jo', 'ana'], days: 90 });
 	assert.deepEqual(parseSprintQuery(params('days=7&days=21')), { people: [], days: 21 });
 	// board names keep letters of any script and the importer's `#n` suffix

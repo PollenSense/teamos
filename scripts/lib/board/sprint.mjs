@@ -17,6 +17,13 @@
 
 const DAY = 86_400_000;
 
+/**
+ * Row key of the issues nobody is assigned to. It starts with a colon, which no member name and no board name can
+ * (both start with a letter or digit), so a person or board name `unassigned` keeps its own row. The page shows it
+ * as "unassigned".
+ */
+export const UNASSIGNED = ':unassigned';
+
 export const SPRINT_DEFAULTS = Object.freeze({ days: 14, stuckDays: 7, blockedDays: 14 });
 
 const PRIORITY_RANK = { pressing: 0, urgent: 0, high: 1, today: 1, medium: 2, thisWeek: 2, low: 3, later: 3 };
@@ -158,6 +165,7 @@ export function buildSprint({ issues = [], todos = {}, members = [], now, option
 			const m = memberByName.get(person);
 			r = {
 				person,
+				...(person === UNASSIGNED ? { unassigned: true } : {}),
 				member: Boolean(m),
 				type: m?.type === 'ai' ? 'ai' : m ? 'human' : 'other',
 				...(m?.title ? { title: m.title } : {}),
@@ -177,7 +185,7 @@ export function buildSprint({ issues = [], todos = {}, members = [], now, option
 	for (const f of list) {
 		const placed = issueItem(f, now, opts, open);
 		if (!placed) continue;
-		const who = typeof f.assignee === 'string' && f.assignee !== '' ? f.assignee : 'unassigned';
+		const who = typeof f.assignee === 'string' && f.assignee !== '' ? f.assignee : UNASSIGNED;
 		row(who)[placed.section].push(placed.item);
 	}
 	for (const [name, items] of Object.entries(todos)) {
@@ -200,7 +208,7 @@ export function buildSprint({ issues = [], todos = {}, members = [], now, option
 		out.push({ ...r, counts });
 	}
 	// Members first (people, then agents), then everyone else (former people, unassigned), each by name.
-	const rank = (r) => (r.member ? (r.type === 'human' ? 0 : 1) : r.person === 'unassigned' ? 3 : 2);
+	const rank = (r) => (r.member ? (r.type === 'human' ? 0 : 1) : r.unassigned ? 3 : 2);
 	out.sort((a, b) => rank(a) - rank(b) || (a.person < b.person ? -1 : a.person > b.person ? 1 : 0));
 	const totals = { active: 0, waiting: 0, done: 0, stuck: 0 };
 	for (const r of out) for (const k of Object.keys(totals)) totals[k] += r.counts[k];
