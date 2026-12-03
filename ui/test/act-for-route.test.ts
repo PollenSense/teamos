@@ -125,3 +125,46 @@ test('unlocked (localhost dev, no proxy identity): the routes work without a sig
 	assert.equal((await call(handler, '/api/members/van/attention/skip', null, JSON.stringify({ askId: sent.id, q: 'q1' }))).status, 200);
 	assert.equal((await call(handler, `/api/members/van/threads/${encodeURIComponent(sent.id)}/archive`, null)).status, 200);
 });
+
+// Second review finding 2: the per-message routes. Asks are derived from the inbox, so another person moving or
+// deleting someone's mail would drop their asks with no Skip FYI. A person's mailbox and todos: only that person or
+// an admin. An agent's: any signed-in member (people run the agents from the dashboard).
+
+test('per-message routes on a person: another person gets 403 and nothing moves', async () => {
+	const { adapter, handler } = await setup();
+	const sent = await ask(adapter);
+	const id = encodeURIComponent(sent.id);
+	assert.equal((await call(handler, `/api/members/van/inbox/${id}/archive`, 'kris')).status, 403);
+	assert.equal((await call(handler, `/api/members/van/inbox/${id}`, 'kris', '', 'DELETE')).status, 403);
+	assert.equal((await call(handler, `/api/members/van/pins/${id}`, 'kris')).status, 403);
+	assert.equal((await call(handler, `/api/members/van/pins/${id}`, 'kris', '', 'DELETE')).status, 403);
+	assert.equal((await call(handler, '/api/members/van/todos', 'kris', '{"items":[]}', 'PUT')).status, 403);
+	assert.deepEqual(await inboxIds(adapter, 'van'), [sent.id]);
+	assert.equal((await call(handler, '/api/members/van/attention', 'van', '', 'GET')).body.needs.length, 1);
+	assert.equal((await call(handler, `/api/members/van/inbox/${id}/archive`, 'van')).status, 200);
+	assert.deepEqual(await inboxIds(adapter, 'van'), []);
+	assert.equal((await call(handler, `/api/members/van/archives/${id}/unarchive`, 'kris')).status, 403);
+	assert.equal((await call(handler, `/api/members/van/archives/${id}`, 'kris', '', 'DELETE')).status, 403);
+	assert.equal((await adapter.listArchives('van')).length, 1, 'still in the archive');
+	assert.equal((await call(handler, `/api/members/van/archives/${id}/unarchive`, 'van')).status, 200);
+	assert.deepEqual(await inboxIds(adapter, 'van'), [sent.id]);
+});
+
+test('per-message routes: an admin may act on a person; any signed-in member on an agent', async () => {
+	const { adapter, handler } = await setup();
+	const sent = await ask(adapter);
+	assert.equal((await call(handler, `/api/members/van/pins/${encodeURIComponent(sent.id)}`, 'nate')).status, 200);
+	const toIvy = await adapter.sendMessage({ from: 'van', to: ['ivy'], subject: 'Hi', body: 'Note', fyi: true });
+	const ivyId = encodeURIComponent(toIvy.id);
+	assert.equal((await call(handler, `/api/members/ivy/inbox/${ivyId}/archive`, 'kris')).status, 200);
+	assert.deepEqual(await inboxIds(adapter, 'ivy'), []);
+	assert.equal((await call(handler, '/api/members/ivy/todos', 'kris', '{"items":[]}', 'PUT')).status, 200);
+	assert.equal((await call(handler, `/api/members/ivy/archives/${ivyId}/unarchive`, 'kris')).status, 200);
+});
+
+test('per-message routes unlocked (localhost dev): work without a signed-in member, as before', async () => {
+	const { adapter, handler } = await setup(false);
+	const sent = await ask(adapter);
+	assert.equal((await call(handler, `/api/members/van/inbox/${encodeURIComponent(sent.id)}/archive`, null)).status, 200);
+	assert.equal((await call(handler, '/api/members/van/todos', null, '{"items":[]}', 'PUT')).status, 200);
+});

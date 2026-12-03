@@ -754,6 +754,22 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		return Array.isArray(self?.roles) && self.roles.includes('admin');
 	}
 
+	/**
+	 * The per-message routes (archive, unarchive, delete, pin/unpin, PUT todos; PollenSense, inbox rework second
+	 * review finding 2). Asks are derived from the inbox, so moving or deleting a person's mail drops their asks.
+	 * With a locked identity: a person's (type `human`) mailbox and todos only by that person or an admin; an agent's
+	 * by any signed-in member, since people run the agents from the dashboard. Unlocked keeps the old behaviour.
+	 */
+	async function mayManage(req: IncomingMessage, member: string): Promise<boolean> {
+		const me = await resolveIdentity(req);
+		if (!me.locked) return true;
+		if (!me.name) return false;
+		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+		const target = (manifest.members ?? []).find((m: any) => m.name === member);
+		if (target?.type !== 'human') return true;
+		return mayActFor(req, member);
+	}
+
 	async function hasTickets(): Promise<boolean> {
 		if (ticketsAvailable !== null) return ticketsAvailable;
 		ticketsAvailable = ticketsDir ? await dirExists(ticketsDir) : false;
@@ -1767,6 +1783,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match && method === 'POST') {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await messagingAdapter.archiveMessage(name, id);
 						return json(res, { ok: true });
 					}
@@ -1778,6 +1795,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const id = decodeURIComponent(match[2]);
 						const act = method === 'POST' ? messagingAdapter.pinMessage : messagingAdapter.unpinMessage;
 						if (!act) return json(res, { error: 'This messaging adapter has no pins.' }, 501);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await act.call(messagingAdapter, name, id);
 						return json(res, { ok: true });
 					}
@@ -1794,6 +1812,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match && method === 'POST') {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await messagingAdapter.unarchiveMessage(name, id);
 						return json(res, { ok: true });
 					}
@@ -1802,6 +1821,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match && method === 'DELETE') {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await messagingAdapter.deleteInboxMessage(name, id);
 						return json(res, { ok: true });
 					}
@@ -1810,6 +1830,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match && method === 'DELETE') {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await messagingAdapter.deleteArchivedMessage(name, id);
 						return json(res, { ok: true });
 					}
@@ -1820,6 +1841,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const todosPath = join(teamDir, 'members', name, 'todo.json');
 						if (method === 'GET') return json(res, await readJson(todosPath, { items: [] }));
 						if (method === 'PUT') {
+							if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 							const data = JSON.parse(await readBody(req));
 							await writeFile(todosPath, JSON.stringify(data, null, '\t'), 'utf-8');
 							return json(res, { ok: true });
