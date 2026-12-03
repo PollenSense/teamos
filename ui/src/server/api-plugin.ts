@@ -1651,6 +1651,26 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						return json(res, await buildThreads(decodeURIComponent(match[1])));
 					}
 
+					// Archive a whole thread (PollenSense; inbox rework plan point 5): every message of the thread still in
+					// the member's inbox moves to archives in one call. Open asks stay on the attention list (it reads the
+					// archives too); a later message that needs the member lands in the inbox and brings the thread back.
+					match = path.match(/^\/api\/members\/([^/]+)\/threads\/([^/]+)\/archive$/);
+					if (match && method === 'POST') {
+						const member = decodeURIComponent(match[1]);
+						const threadId = decodeURIComponent(match[2]);
+						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						const thread = (await buildThreads(member)).find((t) => t.id === threadId);
+						if (!thread) return json(res, { error: 'No such thread for this member' }, 404);
+						const archived: string[] = [];
+						for (const m of thread.messages) {
+							if (!m.boxes.includes('inbox')) continue;
+							await messagingAdapter.archiveMessage(member, m.id);
+							archived.push(m.id);
+						}
+						return json(res, { archived });
+					}
+
 					// ─── Sprint view (read-only) ─────────────────────────────
 					//
 					// ?person=a,b (repeatable) and ?days=1..90; the reader

@@ -229,6 +229,12 @@ export const api = {
 	},
 	archiveMessage: (member: string, id: string) =>
 		post<{ ok: boolean }>(`/api/members/${encodeURIComponent(member)}/inbox/${encodeURIComponent(id)}/archive`, {}),
+	/** Every message of the thread still in the member's inbox moves to archives (plan point 5). */
+	archiveThread: (member: string, threadId: string) =>
+		post<{ archived: string[] }>(
+			`/api/members/${encodeURIComponent(member)}/threads/${encodeURIComponent(threadId)}/archive`,
+			{},
+		),
 	unarchiveMessage: (member: string, id: string) =>
 		post<{ ok: boolean }>(
 			`/api/members/${encodeURIComponent(member)}/archives/${encodeURIComponent(id)}/unarchive`,
