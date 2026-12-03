@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { isEffort, optionalEffort } from '../effort.mjs';
 import { pathExists } from '../util.mjs';
 import { applyAttachmentsToBody, isAttachmentName, prepareAttachments, removeAttachments, writeAttachments } from './attachments.mjs';
+import { attentionRows } from './attention.mjs';
 import { inboxStatePath, readInboxState, updateInboxState } from './inbox-state.mjs';
 import { classifyInbox, countNeeds, readMarks, repliedIds, textMatches, validateMarks } from './inbox-rules.mjs';
 import { findMentions, missingFromCc, readMentions, refuseTagOnFyi } from './mentions.mjs';
@@ -1194,5 +1195,30 @@ export class FileMessagingAdapter {
 		const needs = {};
 		for (const [id, reasons] of classified) if (reasons.length > 0) needs[id] = reasons;
 		return { inbox, needs, needsCount: countNeeds(classified) };
+	}
+
+	/**
+	 * What `member` owes, one row per open ask (attention.mjs `attentionRows`; PollenSense). The sources are the
+	 * asks, not the inbox: a card that waits on the member counts wherever its message is, and a reply-wanted or
+	 * tagging message counts in the inbox or the archives (archiving does not hide an ask). Rows the member skipped
+	 * are left out. `opts.folded` is `questionStates()`, `opts.now` the clock (tests).
+	 */
+	async attention(member, { folded, now } = {}) {
+		const roster = await this._loadRosterNames();
+		if (roster) this._assertInRoster('attention.member', member, roster);
+		const waiting = waitingOn(member, [...(folded ?? (await this.questionStates())).values()]);
+		const ids = [...new Set([...(await this._readMailbox(member, 'inbox')), ...(await this._readMailbox(member, 'archives'))])];
+		const messages = [];
+		const withCards = new Set();
+		for (const id of ids) {
+			const msg = await this._readRawMessage(id).catch(() => null);
+			if (!msg) continue;
+			if (msg.questions?.length) withCards.add(msg.id);
+			messages.push(msg);
+		}
+		const candidates = messages.filter((m) => m.from !== member && !withCards.has(m.id) && ((m.expectsReply && m.to?.includes(member)) || m.mentions?.includes(member)));
+		const replied = await this._repliedAmong(member, candidates);
+		const skipped = new Set(Object.keys(readInboxState(this._statePath(member)).skipped));
+		return attentionRows(member, { waiting, messages, withCards, replied, skipped, ...(now === undefined ? {} : { now }) });
 	}
 }
