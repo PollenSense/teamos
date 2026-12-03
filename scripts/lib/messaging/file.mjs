@@ -95,6 +95,7 @@ function serializeMessage(msg) {
 	if (msg.resolvedAt) lines.push(`resolvedAt: ${oneLine(msg.resolvedAt)}`);
 	if (msg.resolution) lines.push(`resolution: ${oneLine(msg.resolution)}`);
 	if (msg.fyi) lines.push('fyi: true');
+	if (msg.urgent) lines.push('urgent: true');
 	if (msg.expectsReply) lines.push('expectsReply: true');
 	if (msg.mentions?.length) lines.push(`mentions: [${msg.mentions.map(oneLine).join(', ')}]`);
 	if (msg.attachments?.length) lines.push(`attachments: [${msg.attachments.join(', ')}]`);
@@ -143,6 +144,7 @@ function normalizeMessage(metadata, body) {
 		resolvedBy: optionalString(metadata.resolvedBy),
 		resolvedAt: optionalString(metadata.resolvedAt),
 		resolution: optionalString(metadata.resolution),
+		...(metadata.urgent === true ? { urgent: true } : {}),
 		body,
 	};
 }
@@ -163,6 +165,18 @@ function stripReplyPrefix(subject) {
 
 function recipientsOf(msg) {
 	return [...(msg.to ?? []), ...(msg.cc ?? [])];
+}
+
+/**
+ * Whether `msg` asks `member` for something (the attention.mjs sources): a question card waiting on them, a reply
+ * wanted with them in To, or a tag of them. The away switch holds only these.
+ */
+function asksOf(msg, member) {
+	return (
+		(msg.questions ?? []).some((q) => (q.waitingOn ?? msg.to ?? []).includes(member)) ||
+		(msg.expectsReply === true && (msg.to ?? []).includes(member)) ||
+		(msg.mentions ?? []).includes(member)
+	);
 }
 
 
@@ -240,6 +254,16 @@ const ASK_HOW_TO = [
 	'- an fyi: nothing is needed from them. Pass `fyi: true` (or `ask: "fyi"`). It lands in the FYI section of their inbox. Send these sparingly; most status belongs in your own docs or with teammates.',
 	'Replies (`replyTo` set) need neither, unless they add a human who was not on the parent message: that counts as starting a thread.',
 ].join('\n');
+
+/**
+ * `urgent: true` (PollenSense, away switch) delivers an ask to a person even while they are away. Only for an outage,
+ * an exposed credential or a deadline within days. Anything but true, false or absent is refused.
+ */
+function checkUrgent(op, value) {
+	if (value == null || value === false) return false;
+	if (value === true) return true;
+	throw new MessageValidationError(`${op}: urgent must be true or false, not ${JSON.stringify(value)}.`);
+}
 
 export class FileMessagingAdapter {
 	constructor(teamDir) {
@@ -607,13 +631,45 @@ export class FileMessagingAdapter {
 	/**
 	 * Deliver to each recipient's inbox. Upstream files an agent's FYI straight
 	 * to a human's archives; this fork keeps it in the inbox's FYI section.
+	 * PollenSense (away switch, Van inma q4): an ask to a human who is away is
+	 * held (written, kept out of their inbox, listed in their inbox-state.json)
+	 * unless it is `urgent`; `setAway(member, false)` delivers it. Returns the
+	 * names it was held for.
 	 */
 	async _deliver(msg, humans) {
 		// PollenSense (Van, inma q1): FYI stays in the inbox's FYI section; nothing is filed to archives on send.
+		const held = [];
 		for (const recipient of [...new Set([...msg.to, ...(msg.cc ?? [])])]) {
+			if (humans.has(recipient) && !msg.urgent && recipient !== msg.from && asksOf(msg, recipient) && this._holdIfAway(recipient, msg.id)) {
+				held.push(recipient);
+				continue;
+			}
 			await this._appendToMailbox(recipient, 'inbox', msg.id);
 		}
 		await this._appendToMailbox(msg.from, 'sent', msg.id);
+		return held;
+	}
+
+	/** Drop `id` from `member`'s held list; true when it was there. */
+	_unhold(member, id) {
+		return updateInboxState(this._statePath(member), (state) => {
+			if (!(id in state.held)) return false;
+			delete state.held[id];
+			return true;
+		});
+	}
+
+	/** Record `id` as held for `member` when their away switch is on; true when held. One synchronous step. */
+	_holdIfAway(member, id) {
+		let held = false;
+		updateInboxState(this._statePath(member), (state) => {
+			if (!state.away) return false;
+			held = true;
+			if (id in state.held) return false;
+			state.held[id] = new Date().toISOString();
+			return true;
+		});
+		return held;
 	}
 
 	/** Mark a decide closed and take it out of its human recipients' inboxes. */
@@ -663,6 +719,7 @@ export class FileMessagingAdapter {
 	async sendMessage(args) {
 		const { from, to, subject, body, projectCode, attachments, questions, answers, fyi, expectsReply, effort: effortArg, tags } = args;
 		let { cc, replyTo } = args;
+		const urgent = checkUrgent('sendMessage', args.urgent);
 		if (!from) throw new Error('sendMessage: from is required');
 		if (!Array.isArray(to) || to.length === 0) throw new Error('sendMessage: to is required');
 		if (body == null) throw new Error('sendMessage: body is required');
@@ -719,16 +776,17 @@ export class FileMessagingAdapter {
 			questions: checkedQuestions,
 			answers: checkedAnswers,
 			...ask,
+			...(urgent ? { urgent: true } : {}),
 			body: finalBody,
 		});
 		await this._writeNewMessage(id, content, prepared);
 
 		const sent = { id, from, to, cc, replyTo, ...ask };
-		await this._deliver(sent, humans);
+		const held = await this._deliver({ ...sent, ...marks, mentions: tagged.mentions, questions: checkedQuestions, urgent }, humans);
 		await this._applyResolution(sent, humans);
 		await this._logMentions({ from, id, sentAt, ...tagged });
 
-		return { id, sentAt, ...mentionResult(tagged), ...(questionsAppended ? { questionsAppended: true } : {}) };
+		return { id, sentAt, ...mentionResult(tagged), ...nonEmpty('held', held), ...(questionsAppended ? { questionsAppended: true } : {}) };
 	}
 
 	/**
@@ -753,6 +811,7 @@ export class FileMessagingAdapter {
 	async supersedeMessage(args) {
 		const { from, supersedes, to, subject, body, projectCode, replyTo, attachments, questions, answers, fyi, expectsReply, effort: effortArg, tags } = args;
 		let { cc } = args;
+		const urgent = checkUrgent('supersedeMessage', args.urgent);
 		if (!from) throw new Error('supersedeMessage: from is required');
 		if (!Array.isArray(supersedes) || supersedes.length === 0) {
 			throw new Error('supersedeMessage: supersedes must list at least one prior message id');
@@ -855,6 +914,7 @@ export class FileMessagingAdapter {
 			questions: checkedQuestions,
 			answers: checkedAnswers,
 			...ask,
+			...(urgent ? { urgent: true } : {}),
 			body: finalBody,
 		});
 		await this._writeNewMessage(id, content, prepared);
@@ -871,13 +931,14 @@ export class FileMessagingAdapter {
 				if (removed) {
 					unreadRemoved++;
 					this._unpin(recipient, prev.id);
-				}
-				else stillReachable.push({ id: prev.id, recipient });
+				} else if (this._unhold(recipient, prev.id)) {
+					unreadRemoved++; // held while they were away: the new message replaces it
+				} else stillReachable.push({ id: prev.id, recipient });
 			}
 		}
 
 		// Deliver the new message normally.
-		await this._deliver({ id, from, to, cc, ...ask }, humans);
+		const held = await this._deliver({ id, from, to, cc, ...ask, ...marks, mentions: tagged.mentions, questions: checkedQuestions, urgent }, humans);
 		await this._logMentions({ from, id, sentAt, ...tagged });
 
 		return {
@@ -887,6 +948,7 @@ export class FileMessagingAdapter {
 			unreadRemoved,
 			alreadyDelivered: stillReachable.length,
 			...mentionResult(tagged),
+			...nonEmpty('held', held),
 			...(questionsAppended ? { questionsAppended: true } : {}),
 		};
 	}
@@ -1184,7 +1246,9 @@ export class FileMessagingAdapter {
 		const archived = new Set(await this._readMailbox(member, 'archives'));
 		const waitingAsks = new Set(waitingOn(member, [...(folded ?? (await this.questionStates())).values()]).map((w) => w.askId));
 		const inInbox = new Set(inbox.map((m) => m.id));
-		const pinned = new Set(Object.keys(readInboxState(this._statePath(member)).pinned));
+		const state = readInboxState(this._statePath(member));
+		const pinned = new Set(Object.keys(state.pinned));
+		for (const id of Object.keys(state.held)) waitingAsks.delete(id); // held while away: not theirs to see yet
 		const asks = inbox.filter((m) => m.from !== member && ((m.expectsReply && m.to?.includes(member)) || m.mentions?.includes(member)));
 		const replied = await this._repliedAmong(member, asks);
 		const classified = classifyInbox(inbox, member, { cards: waitingAsks, replied, pinned });
@@ -1218,8 +1282,18 @@ export class FileMessagingAdapter {
 		}
 		const candidates = messages.filter((m) => m.from !== member && !withCards.has(m.id) && ((m.expectsReply && m.to?.includes(member)) || m.mentions?.includes(member)));
 		const replied = await this._repliedAmong(member, candidates);
-		const skipped = new Set(Object.keys(readInboxState(this._statePath(member)).skipped));
-		return attentionRows(member, { waiting, messages, withCards, replied, skipped, ...(now === undefined ? {} : { now }) });
+		const state = readInboxState(this._statePath(member));
+		const skipped = new Set(Object.keys(state.skipped));
+		const held = new Set(Object.keys(state.held));
+		return attentionRows(member, {
+			waiting: waiting.filter((w) => !held.has(w.askId)),
+			messages: messages.filter((m) => !held.has(m.id)),
+			withCards,
+			replied,
+			skipped,
+			releasedAt: state.released,
+			...(now === undefined ? {} : { now }),
+		});
 	}
 
 	/**
@@ -1249,5 +1323,67 @@ export class FileMessagingAdapter {
 			return true;
 		});
 		return { skipped: true, messageId: sent.id };
+	}
+
+	// ─── Away switch (PollenSense, plan point 6b) ──────────────────────────────
+
+	/** `{ away: { since } | null, held: number }` for a member. */
+	async awayState(member) {
+		const roster = await this._loadRosterNames();
+		if (roster) this._assertInRoster('awayState.member', member, roster);
+		const state = readInboxState(this._statePath(member));
+		return { away: state.away, held: Object.keys(state.held).length };
+	}
+
+	/**
+	 * Turn `member`'s away switch on or off. On: new asks to them are held (see `_deliver`). Off: every held message is
+	 * delivered to their inbox at once (its age for the overdue flag starts now), and they get ONE FYI listing them
+	 * (who, subject, when held), from themselves since TeamOS has no sender of its own. Only human members have the
+	 * switch. Turning it on twice keeps the first `since`; turning it off when it is off still releases anything held
+	 * (the release command after an undo). Returns `{ away, released: ids, summaryId? }`.
+	 */
+	async setAway(member, on) {
+		const roster = await this._loadRosterNames();
+		if (roster) this._assertInRoster('setAway.member', member, roster);
+		if (!(await this.humanMembers()).has(member)) {
+			throw Object.assign(new Error(`setAway: ${member} is not a human member; only people have an away switch`), { status: 400 });
+		}
+		const now = new Date().toISOString();
+		if (on) {
+			updateInboxState(this._statePath(member), (state) => {
+				if (state.away) return false;
+				state.away = { since: now };
+				return true;
+			});
+			return { away: readInboxState(this._statePath(member)).away, released: [] };
+		}
+		// One synchronous step: from here on nothing new is held, and every id held so far is in `taken`.
+		let taken = [];
+		updateInboxState(this._statePath(member), (state) => {
+			taken = Object.entries(state.held).sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]));
+			if (!state.away && taken.length === 0) return false;
+			state.away = null;
+			for (const [id] of taken) state.released[id] = now;
+			state.held = {};
+			return true;
+		});
+		const lines = [];
+		const released = [];
+		for (const [id, heldAt] of taken) {
+			const msg = await this._readRawMessage(id).catch(() => null);
+			if (!msg) continue; // deleted meanwhile
+			await this._appendToMailbox(member, 'inbox', id);
+			released.push(id);
+			lines.push(`- ${oneLine(msg.from)}: ${oneLine(msg.subject) || '(no subject)'} (held ${heldAt.slice(0, 16).replace('T', ' ')}Z)`);
+		}
+		if (lines.length === 0) return { away: null, released: [] };
+		const summary = await this.sendMessage({
+			from: member,
+			to: [member],
+			subject: `Held while you were away: ${lines.length} ${lines.length === 1 ? 'ask' : 'asks'}`,
+			fyi: true,
+			body: `These came in while your away switch was on. They are in your inbox now, under Needs you.\n\n${lines.join('\n')}`,
+		});
+		return { away: null, released, summaryId: summary.id };
 	}
 }

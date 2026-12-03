@@ -34,15 +34,19 @@ export function firstLine(body) {
  *   withCards?: Set<string>,
  *   replied?: Set<string>,
  *   skipped?: Set<string>,
+ *   releasedAt?: Record<string, string>,
  *   now?: number,
  * }} facts
  *   `waiting`: questions.mjs `waitingOn(member, ...)`; `messages`: the member's messages (inbox and archives, no
  *   duplicates needed: ids are de-duplicated here); `withCards`: ids of messages that carry question cards (open or
- *   not); `replied`: inbox-rules.mjs `repliedIds` for the member; `skipped`: askKey values the member skipped.
+ *   not); `replied`: inbox-rules.mjs `repliedIds` for the member; `skipped`: askKey values the member skipped;
+ *   `releasedAt`: message id -> when a held ask was delivered (away switch): its age starts then, not at sending.
  * @returns rows `{ kind, askId, q, from, subject, text, since, overdue, messageId, options?, recommend? }`
  */
-export function attentionRows(member, { waiting = [], messages = [], withCards = new Set(), replied = new Set(), skipped = new Set(), now = Date.now() } = {}) {
+export function attentionRows(member, { waiting = [], messages = [], withCards = new Set(), replied = new Set(), skipped = new Set(), releasedAt = {}, now = Date.now() } = {}) {
 	const rows = [];
+	// A held ask's age starts at delivery (away switch): the later of the two times.
+	const start = (id, since) => (releasedAt[id] && releasedAt[id] > (since ?? '') ? releasedAt[id] : since ?? '');
 	const overdue = (since) => {
 		const t = Date.parse(since ?? '');
 		return Number.isFinite(t) && now - t > OVERDUE_MS;
@@ -56,8 +60,8 @@ export function attentionRows(member, { waiting = [], messages = [], withCards =
 			from: w.asker,
 			subject: w.subject ?? '',
 			text: w.text,
-			since: w.since ?? '',
-			overdue: overdue(w.since),
+			since: start(w.askId, w.since),
+			overdue: overdue(start(w.askId, w.since)),
 			messageId: w.askId,
 			options: w.options,
 			recommend: w.recommend,
@@ -77,8 +81,8 @@ export function attentionRows(member, { waiting = [], messages = [], withCards =
 			from: m.from,
 			subject: m.subject ?? '',
 			text: firstLine(m.body) || m.subject || '',
-			since: m.sentAt ?? '',
-			overdue: overdue(m.sentAt),
+			since: start(m.id, m.sentAt),
+			overdue: overdue(start(m.id, m.sentAt)),
 			messageId: m.id,
 		});
 	}

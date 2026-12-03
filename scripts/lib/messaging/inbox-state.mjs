@@ -9,6 +9,9 @@ import { dirname, join } from 'node:path';
  * `pinned` is the member's own "Needs me": the message stays in Needs you until they unpin or archive it.
  * `skipped` (PollenSense) holds the asks the member said are not theirs ("Skip"), keyed by attention.mjs `askKey`:
  * the row leaves their attention list; the message itself stays where it is.
+ * `away`, `held`, `released` (PollenSense, the away switch): `away: { since }` while the person is away; `held` lists
+ * the asks to them the server kept out of their inbox meanwhile; `released` when each was delivered on their return
+ * (its age for the overdue flag starts then).
  * More keys can be added next to it; unknown keys are kept as they are when the file is rewritten. A file that
  * cannot be read is moved to `inbox-state.json.bad` when the next change replaces it.
  *
@@ -47,15 +50,39 @@ function stringMap(value) {
 	return out;
 }
 
-/** `{ pinned: { id -> ISO }, skipped: { askKey -> ISO } }`, with only well-formed entries. */
+/** `{ since }` when the away switch is on (a well-formed `away` object with a string `since`), else null. */
+function readAway(value) {
+	return value && typeof value === 'object' && !Array.isArray(value) && typeof value.since === 'string' ? { since: value.since } : null;
+}
+
+/**
+ * `{ pinned, skipped, away, held, released }`, with only well-formed entries. `pinned` id -> ISO; `skipped` askKey -> ISO;
+ * `away` `{ since }` or null; `held` id -> when held (asks kept back while away); `released` id -> when delivered on return.
+ */
 export function readInboxState(path) {
 	const { raw } = readRaw(path);
-	return { pinned: stringMap(raw.pinned), skipped: stringMap(raw.skipped) };
+	return {
+		pinned: stringMap(raw.pinned),
+		skipped: stringMap(raw.skipped),
+		away: readAway(raw.away),
+		held: stringMap(raw.held),
+		released: stringMap(raw.released),
+	};
+}
+
+/** The optional keys as they are written: a key is left out while it is empty and was never in the file. */
+function optionalKeys(raw, state) {
+	const out = {};
+	for (const key of ['skipped', 'held', 'released']) {
+		if (Object.keys(state[key]).length || key in raw) out[key] = state[key];
+	}
+	if (state.away || 'away' in raw) out.away = state.away;
+	return out;
 }
 
 /**
  * Read, change and write the state as one synchronous step (nothing in this process can interleave).
- * `change(state)` mutates `state.pinned` or `state.skipped` and returns true when it changed anything.
+ * `change(state)` mutates `state.pinned`, `state.skipped`, `state.away`, `state.held` or `state.released` and returns true when it changed anything.
  */
 export function updateInboxState(path, change) {
 	const { raw, damaged } = readRaw(path);
@@ -65,7 +92,7 @@ export function updateInboxState(path, change) {
 	// A file we could not read is not silently overwritten: it is kept next to the new one (one copy) to recover from.
 	if (damaged) renameSync(path, `${path}.bad`);
 	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify({ ...raw, pinned: state.pinned, ...(Object.keys(state.skipped).length || 'skipped' in raw ? { skipped: state.skipped } : {}) }, null, '\t')}\n`, 'utf-8');
+	writeFileSync(tmp, `${JSON.stringify({ ...raw, pinned: state.pinned, ...optionalKeys(raw, state) }, null, '\t')}\n`, 'utf-8');
 	renameSync(tmp, path);
 	return true;
 }
