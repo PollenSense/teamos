@@ -1360,7 +1360,8 @@ export class FileMessagingAdapter {
 	 * delivered to their inbox at once (its age for the overdue flag starts now), and they get ONE FYI listing them
 	 * (who, subject, when held), from themselves since TeamOS has no sender of its own. Only human members have the
 	 * switch. Turning it on twice keeps the first `since`; turning it off when it is off still releases anything held
-	 * (the release command after an undo). Returns `{ away, released: ids, summaryId? }`.
+	 * (the release command after an undo). Returns `{ away, released: ids, summaryId?, kept? }`; `kept` lists ids that
+	 * could not be read and are still held (run the release again).
 	 */
 	async setAway(member, on) {
 		const roster = await this._loadRosterNames();
@@ -1377,26 +1378,40 @@ export class FileMessagingAdapter {
 			});
 			return { away: readInboxState(this._statePath(member)).away, released: [] };
 		}
-		// One synchronous step: from here on nothing new is held, and every id held so far is in `taken`.
+		// One synchronous step: from here on nothing new is held. `held` keeps its ids until each one is in the inbox
+		// (review finding 5), so a crash or a failed read part-way leaves the rest held and the release command, run
+		// again, delivers them (the inbox append ignores an id already there).
 		let taken = [];
 		updateInboxState(this._statePath(member), (state) => {
 			taken = Object.entries(state.held).sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]));
-			if (!state.away && taken.length === 0) return false;
+			if (!state.away) return false;
 			state.away = null;
-			for (const [id] of taken) state.released[id] = now;
-			state.held = {};
 			return true;
 		});
 		const lines = [];
 		const released = [];
+		const kept = [];
 		for (const [id, heldAt] of taken) {
-			const msg = await this._readRawMessage(id).catch(() => null);
-			if (!msg) continue; // deleted meanwhile
+			let msg;
+			try {
+				msg = await this._readRawMessage(id);
+			} catch (err) {
+				if (err?.code === 'ENOENT') this._unhold(member, id); // deleted meanwhile: nothing to deliver
+				else kept.push(id); // unreadable now: stays held for the next release
+				continue;
+			}
 			await this._appendToMailbox(member, 'inbox', id);
+			updateInboxState(this._statePath(member), (state) => {
+				if (!(id in state.held)) return false;
+				delete state.held[id];
+				state.released[id] = now;
+				return true;
+			});
 			released.push(id);
 			lines.push(`> - ${oneLine(msg.from)}: ${oneLine(msg.subject) || '(no subject)'} (held ${heldAt.slice(0, 16).replace('T', ' ')}Z)`);
 		}
-		if (lines.length === 0) return { away: null, released: [] };
+		const keptOut = kept.length ? { kept } : {};
+		if (lines.length === 0) return { away: null, released: [], ...keptOut };
 		const summary = await this.sendMessage({
 			from: member,
 			to: [member],
@@ -1404,6 +1419,6 @@ export class FileMessagingAdapter {
 			fyi: true,
 			body: `These came in while your away switch was on. They are in your inbox now, under Needs you. (Quoted, so a tag in a subject is not sent again.)\n\n${lines.join('\n')}`,
 		});
-		return { away: null, released, summaryId: summary.id };
+		return { away: null, released, summaryId: summary.id, ...keptOut };
 	}
 }

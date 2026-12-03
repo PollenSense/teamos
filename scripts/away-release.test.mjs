@@ -58,3 +58,21 @@ test('exit 1 for a missing argument, an unknown member or an agent', () => {
 	assert.equal(run('--workspace', root, 'nobody').status, 1);
 	assert.equal(run('--workspace', root, 'ivy').status, 1);
 });
+
+test('an ask that cannot be read is reported as still held, with exit 2; run again to deliver it', async () => {
+	const { root, adapter } = workspace();
+	await adapter.setAway('van', true);
+	const ask = await adapter.sendMessage({ from: 'ivy', to: ['van'], subject: 'S', body: 'b', expectsReply: true });
+	const path = adapter._messagePath(ask.id);
+	const saved = (await import('node:fs')).readFileSync(path, 'utf8');
+	rmSync(path);
+	mkdirSync(path);
+	const rel = run('--workspace', root, 'van');
+	assert.equal(rel.status, 2, rel.stderr);
+	assert.equal(rel.stdout, `van: away off (was on), released 0; still held 1 (unreadable, run again): ${ask.id}\n`);
+	rmSync(path, { recursive: true });
+	writeFileSync(path, saved);
+	const again = run('--workspace', root, 'van');
+	assert.equal(again.status, 0, again.stderr);
+	assert.match(again.stdout, new RegExp(`released 1: ${ask.id}; summary \\S+\\n$`));
+});

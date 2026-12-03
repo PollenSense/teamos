@@ -154,3 +154,63 @@ test('a held subject that tags someone does not break the release summary (lines
 		assert.equal(summary.mentions, undefined);
 		assert.match(summary.body, /^> - ivy: ping @nate about x \(held /m);
 	}));
+
+// Review finding 5 (crash-safe release): each id leaves `held` only after it is in the inbox, so a crash or a failed
+// read part-way keeps the rest held, and the release command run again delivers them.
+
+test('release: an unreadable held message stays held and a rerun delivers it; a deleted one is dropped', () =>
+	withAdapter(async (adapter, dir) => {
+		await adapter.setAway('van', true);
+		const a = await card(adapter, { subject: 'A' });
+		await tick();
+		const b = await card(adapter, { subject: 'B' });
+		await tick();
+		const gone = await card(adapter, { subject: 'Gone' });
+		const path = adapter._messagePath(b.id);
+		const saved = await readFile(path, 'utf-8');
+		await rm(path);
+		await mkdir(path); // reading it now fails with EISDIR, not "missing"
+		await rm(adapter._messagePath(gone.id));
+
+		const out = await adapter.setAway('van', false);
+		assert.deepEqual(out.released, [a.id]);
+		assert.deepEqual(out.kept, [b.id], 'the unreadable one is reported as kept');
+		assert.equal(state(dir, 'van').away, null, 'the switch is off even so');
+		assert.deepEqual(Object.keys(state(dir, 'van').held), [b.id], 'only the unreadable one is still held; the deleted one is dropped');
+		assert.ok(!(await inboxIds(adapter, 'van')).includes(b.id));
+
+		await rm(path, { recursive: true });
+		await writeFile(path, saved, 'utf-8');
+		const again = await adapter.setAway('van', false);
+		assert.deepEqual(again.released, [b.id], 'the rerun (release command) delivers it');
+		assert.equal(again.kept, undefined);
+		assert.deepEqual(state(dir, 'van').held, {});
+		assert.ok((await inboxIds(adapter, 'van')).includes(b.id));
+	}));
+
+test('release: a failure part-way leaves every undelivered id held; delivered ones are not held twice', () =>
+	withAdapter(async (adapter, dir) => {
+		await adapter.setAway('van', true);
+		const ids = [];
+		for (const s of ['One', 'Two', 'Three']) {
+			ids.push((await card(adapter, { subject: s })).id);
+			await tick();
+		}
+		const append = adapter._appendToMailbox.bind(adapter);
+		let calls = 0;
+		adapter._appendToMailbox = async (member, kind, id) => {
+			if (kind === 'inbox' && ++calls === 2) throw new Error('disk full');
+			return append(member, kind, id);
+		};
+		await assert.rejects(adapter.setAway('van', false), /disk full/);
+		const mid = state(dir, 'van');
+		assert.deepEqual(Object.keys(mid.held).sort(), ids.slice(1).sort(), 'the first is delivered and no longer held; the rest are still held');
+		assert.deepEqual(Object.keys(mid.released), [ids[0]]);
+		assert.deepEqual(await inboxIds(adapter, 'van'), [ids[0]]);
+
+		adapter._appendToMailbox = append;
+		const again = await adapter.setAway('van', false);
+		assert.deepEqual(again.released, ids.slice(1));
+		assert.deepEqual(state(dir, 'van').held, {});
+		assert.deepEqual((await inboxIds(adapter, 'van')).filter((id) => id === ids[0]).length, 1);
+	}));

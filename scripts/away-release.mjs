@@ -5,7 +5,7 @@
  * the dashboard is not at hand, or after the away feature is backed out while asks were still held.
  *
  * Usage:
- *   node teamos/scripts/away-release.mjs --workspace <project root> <member>          # release
+ *   node teamos/scripts/away-release.mjs --workspace <project root> <member>          # release (exit 2: some still held, run again)
  *   node teamos/scripts/away-release.mjs --workspace <project root> <member> --check  # read only: away? how many held?
  *
  * Prints counts and ids only, never message text. Exit 1 on a usage error, an unknown member or an agent.
@@ -41,7 +41,13 @@ try {
 	}
 	const out = await adapter.setAway(member, false);
 	process.stdout.write(`${member}: away off (was ${before.away ? 'on' : 'off'}), released ${out.released.length}`);
-	process.stdout.write(out.released.length ? `: ${out.released.join(' ')}; summary ${out.summaryId}\n` : '\n');
+	process.stdout.write(out.released.length ? `: ${out.released.join(' ')}; summary ${out.summaryId}` : '');
+	// Review finding 5: an ask that could not be read stays held; exit 2 so a script notices, and a rerun delivers it.
+	if (out.kept?.length) {
+		process.stdout.write(`; still held ${out.kept.length} (unreadable, run again): ${out.kept.join(' ')}\n`);
+		process.exit(2);
+	}
+	process.stdout.write('\n');
 } catch (err) {
 	usage(err.message);
 }
