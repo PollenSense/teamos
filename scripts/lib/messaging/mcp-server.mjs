@@ -252,7 +252,7 @@ const MARK_PROPS = {
 	urgent: {
 		type: 'boolean',
 		description:
-			'Deliver an ask to a person even while they are away (PollenSense). Only for an outage, an exposed credential or a deadline within days. Without it, an ask to an away person is held and delivered when they come back; the result lists them under `held`. Before asking a person, read whether they are away; if they are, park the item rather than marking it urgent.',
+			'Deliver an ask to a person even while they are away (PollenSense). Only for an outage, an exposed credential or a deadline within days. Without it, an ask to an away person is held and delivered when they come back; the result lists them under `held`. If a person comes back as `held`, park the item until they return rather than resending it as urgent.',
 	},
 };
 

@@ -22,6 +22,9 @@ test('send_message and supersede_message offer `urgent` and say when it is for',
 					const prop = byName[tool].inputSchema.properties.urgent;
 					assert.equal(prop.type, 'boolean', tool);
 					assert.match(prop.description, /outage, an exposed credential or a deadline within days/, tool);
+					// Review finding 9: no MCP tool reads another member's away state, so the text must not ask for that.
+					assert.doesNotMatch(prop.description, /read whether they are away/, tool);
+					assert.match(prop.description, /`held`/, tool);
 				}
 			}, 'ivy'),
 		MEMBERS,
