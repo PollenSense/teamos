@@ -739,6 +739,21 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		return Array.isArray(member?.roles) && member.roles.includes('admin');
 	}
 
+	/**
+	 * The inbox routes that act for a person (Skip, the away switch, archive a thread; PollenSense, inbox rework
+	 * review finding 7). With a locked identity only that person, or a member whose roles include `admin`, may act
+	 * for them. Unlocked (localhost dev, the host's own requests) keeps the old behaviour.
+	 */
+	async function mayActFor(req: IncomingMessage, member: string): Promise<boolean> {
+		const me = await resolveIdentity(req);
+		if (!me.locked) return true;
+		if (!me.name) return false;
+		if (me.name === member) return true;
+		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+		const self = (manifest.members ?? []).find((m: any) => m.name === me.name);
+		return Array.isArray(self?.roles) && self.roles.includes('admin');
+	}
+
 	async function hasTickets(): Promise<boolean> {
 		if (ticketsAvailable !== null) return ticketsAvailable;
 		ticketsAvailable = ticketsDir ? await dirExists(ticketsDir) : false;
@@ -1595,6 +1610,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						if (!messagingAdapter.skipAsk) return json(res, { error: 'This messaging adapter has no skip.' }, 501);
 						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
 						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						if (!(await mayActFor(req, member))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						let input: { askId?: unknown; q?: unknown };
 						try {
 							input = JSON.parse(await readBody(req));
@@ -1617,6 +1633,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
 						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
 						if (method === 'GET') return json(res, await messagingAdapter.awayState(member));
+						if (!(await mayActFor(req, member))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						let input: { on?: unknown };
 						try {
 							input = JSON.parse(await readBody(req));
@@ -1682,6 +1699,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const threadId = decodeURIComponent(match[2]);
 						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
 						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						if (!(await mayActFor(req, member))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						const thread = (await buildThreads(member)).find((t) => t.id === threadId);
 						if (!thread) return json(res, { error: 'No such thread for this member' }, 404);
 						const archived: string[] = [];
