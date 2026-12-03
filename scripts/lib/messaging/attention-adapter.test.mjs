@@ -186,6 +186,37 @@ test('skipAsk on a card by an agent: no dismissal, the skip is its own', () =>
 		assert.deepEqual(brief(await adapter.attention('ivy')), ['card:Which host?:q1'], 'still open for ivy');
 	}));
 
+test('an agent\'s skipped card leaves its question list and Needs you, not the others\'; a partly skipped message stays', () =>
+	withAdapter(async (adapter) => {
+		const one = await adapter.sendMessage({
+			from: 'van',
+			to: ['cy', 'ivy'],
+			subject: 'Which host?',
+			body: '1. Which host?',
+			questions: [{ text: 'Which host?', options: ['A', 'B'], recommend: 1 }],
+		});
+		await tick();
+		const two = await adapter.sendMessage({
+			from: 'van',
+			to: ['cy'],
+			subject: 'Two',
+			body: '1. First?\n2. Second?',
+			questions: [
+				{ text: 'First?', options: ['A', 'B'], recommend: 1 },
+				{ text: 'Second?', options: ['A', 'B'], recommend: 1 },
+			],
+		});
+		await adapter.skipAsk('cy', one.id, 'q1');
+		await adapter.skipAsk('cy', two.id, 'q1');
+		const mine = (await adapter.listQuestions('cy')).waitingOnMe.map((w) => `${w.askId === one.id ? 'one' : 'two'}:${w.q}`);
+		assert.deepEqual(mine, ['two:q2']);
+		assert.equal((await adapter.listQuestions('ivy')).waitingOnMe.length, 1, 'still open for ivy');
+		const needs = (await adapter.inboxSections('cy')).needs;
+		assert.ok(!(one.id in needs), 'fully skipped card leaves Needs you');
+		assert.ok(two.id in needs, 'a message with an unskipped question stays');
+		assert.ok(one.id in (await adapter.inboxSections('ivy')).needs);
+	}));
+
 test('skipAsk on a reply-wanted message and on a tag: key without a question id, no answers', () =>
 	withAdapter(async (adapter, dir) => {
 		const reply = await send(adapter, { subject: 'Reply please', body: 'Can you look?', expectsReply: true });

@@ -1022,7 +1022,11 @@ export class FileMessagingAdapter {
 	 * Derived from the whole store on every call; it never touches a mailbox.
 	 */
 	async listQuestions(member) {
-		return this._questions.lists(member, { isHuman: await this._isHuman() });
+		const lists = await this._questions.lists(member, { isHuman: await this._isHuman() });
+		// PollenSense: a card question the member skipped is not theirs (an agent's Skip is no dismissal, so it stays
+		// open for the others; it leaves this member's list only).
+		const skipped = readInboxState(this._statePath(member)).skipped;
+		return { ...lists, waitingOnMe: lists.waitingOnMe.filter((w) => !(askKey(w.askId, w.q) in skipped)) };
 	}
 
 	/** How many open questions wait on each member, from one pass over the store: `{ [name]: n }`. */
@@ -1269,9 +1273,14 @@ export class FileMessagingAdapter {
 	async inboxSections(member, { folded } = {}) {
 		const inbox = await this.listInbox(member);
 		const archived = new Set(await this._readMailbox(member, 'archives'));
-		const waitingAsks = new Set(waitingOn(member, [...(folded ?? (await this.questionStates())).values()]).map((w) => w.askId));
-		const inInbox = new Set(inbox.map((m) => m.id));
 		const state = readInboxState(this._statePath(member));
+		// A card question the member skipped does not keep its message in Needs you (an agent's Skip is no dismissal).
+		const waitingAsks = new Set(
+			waitingOn(member, [...(folded ?? (await this.questionStates())).values()])
+				.filter((w) => !(askKey(w.askId, w.q) in state.skipped))
+				.map((w) => w.askId),
+		);
+		const inInbox = new Set(inbox.map((m) => m.id));
 		const pinned = new Set(Object.keys(state.pinned));
 		for (const id of Object.keys(state.held)) waitingAsks.delete(id); // held while away: not theirs to see yet
 		const asks = inbox.filter((m) => m.from !== member && ((m.expectsReply && m.to?.includes(member)) || m.mentions?.includes(member)));
