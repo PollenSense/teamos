@@ -74,6 +74,13 @@ function oneLine(value) {
 	return String(value ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
 }
 
+/**
+ * PollenSense: the key `skipAsk` passes to `sendMessage` for the ask a Skip FYI answers. A Symbol, so no caller of
+ * the tools (JSON) can set it. The message stores it as `skipOf: <ask id>`; a skip is not a reply (it closes no ask
+ * above it, `_repliedAmong`) and not an answer (`_applyResolution`).
+ */
+const SKIP_OF = Symbol('skipOf');
+
 function serializeMessage(msg) {
 	const lines = ['---'];
 	lines.push(`id: ${oneLine(msg.id)}`);
@@ -94,6 +101,7 @@ function serializeMessage(msg) {
 	if (msg.resolvedBy) lines.push(`resolvedBy: ${oneLine(msg.resolvedBy)}`);
 	if (msg.resolvedAt) lines.push(`resolvedAt: ${oneLine(msg.resolvedAt)}`);
 	if (msg.resolution) lines.push(`resolution: ${oneLine(msg.resolution)}`);
+	if (msg.skipOf) lines.push(`skipOf: ${oneLine(msg.skipOf)}`);
 	if (msg.fyi) lines.push('fyi: true');
 	if (msg.urgent) lines.push('urgent: true');
 	if (msg.expectsReply) lines.push('expectsReply: true');
@@ -130,6 +138,7 @@ function normalizeMessage(metadata, body) {
 		supersededBy:
 			typeof metadata.supersededBy === 'string' && metadata.supersededBy ? metadata.supersededBy : undefined,
 		projectCode: typeof metadata.projectCode === 'string' && metadata.projectCode ? metadata.projectCode : undefined,
+		...(typeof metadata.skipOf === 'string' && metadata.skipOf ? { skipOf: metadata.skipOf } : {}),
 		attachments: (Array.isArray(metadata.attachments) ? metadata.attachments : []).filter(isAttachmentName),
 		...readMarks(metadata),
 		...(isEffort(metadata.effort) ? { effort: metadata.effort } : {}),
@@ -687,6 +696,7 @@ export class FileMessagingAdapter {
 	 * closes the nearest open decide up its thread that was put to them.
 	 */
 	async _applyResolution(msg, humans) {
+		if (msg.skipOf) return; // PollenSense: a Skip says "not mine"; it answers nothing
 		if (msg.resolves) {
 			const target = await this._readRawMessage(msg.resolves).catch(() => null);
 			if (target && target.ask === 'decide' && !target.resolvedBy) {
@@ -721,6 +731,7 @@ export class FileMessagingAdapter {
 		const { from, to, subject, body, projectCode, attachments, questions, answers, fyi, expectsReply, effort: effortArg, tags } = args;
 		let { cc, replyTo } = args;
 		const urgent = checkUrgent('sendMessage', args.urgent);
+		const skipOf = typeof args[SKIP_OF] === 'string' ? args[SKIP_OF] : undefined;
 		if (!from) throw new Error('sendMessage: from is required');
 		if (!Array.isArray(to) || to.length === 0) throw new Error('sendMessage: to is required');
 		if (body == null) throw new Error('sendMessage: body is required');
@@ -778,11 +789,12 @@ export class FileMessagingAdapter {
 			answers: checkedAnswers,
 			...ask,
 			...(urgent ? { urgent: true } : {}),
+			...(skipOf ? { skipOf } : {}),
 			body: finalBody,
 		});
 		await this._writeNewMessage(id, content, prepared);
 
-		const sent = { id, from, to, cc, replyTo, ...ask };
+		const sent = { id, from, to, cc, replyTo, ...ask, ...(skipOf ? { skipOf } : {}) };
 		const held = await this._deliver({ ...sent, ...marks, mentions: tagged.mentions, questions: checkedQuestions, urgent }, humans);
 		await this._applyResolution(sent, humans);
 		await this._logMentions({ from, id, sentAt, ...tagged });
@@ -1194,7 +1206,7 @@ export class FileMessagingAdapter {
 		if (!meta) {
 			const msg = await this._readRawMessage(id).catch(() => null);
 			if (!msg) return null;
-			meta = { replyTo: msg.replyTo, sentAt: msg.sentAt || '' };
+			meta = { replyTo: msg.replyTo, sentAt: msg.sentAt || '', skipOf: msg.skipOf };
 			this._replyMeta.set(id, meta);
 		}
 		return meta;
@@ -1211,7 +1223,8 @@ export class FileMessagingAdapter {
 		const sent = [];
 		for (const id of await this._readMailbox(member, 'sent')) {
 			const meta = await this._replyMetaOf(id);
-			if (meta?.replyTo && meta.sentAt > oldest) sent.push({ id, replyTo: meta.replyTo });
+			// A Skip reply is no reply: its own ask leaves through `skipped`, and the asks above it stay open.
+			if (meta?.replyTo && !meta.skipOf && meta.sentAt > oldest) sent.push({ id, replyTo: meta.replyTo });
 		}
 		return repliedIds(sent, async (id) => (await this._replyMetaOf(id))?.replyTo);
 	}
@@ -1252,6 +1265,8 @@ export class FileMessagingAdapter {
 		for (const id of Object.keys(state.held)) waitingAsks.delete(id); // held while away: not theirs to see yet
 		const asks = inbox.filter((m) => m.from !== member && ((m.expectsReply && m.to?.includes(member)) || m.mentions?.includes(member)));
 		const replied = await this._repliedAmong(member, asks);
+		// A Skip of a reply-wanted message or a tag (key `<id>#`) takes it out of Needs you like a reply did.
+		for (const m of asks) if (askKey(m.id) in state.skipped) replied.add(m.id);
 		const classified = classifyInbox(inbox, member, { cards: waitingAsks, replied, pinned });
 		for (const id of waitingAsks) {
 			if (inInbox.has(id)) continue;
@@ -1315,6 +1330,7 @@ export class FileMessagingAdapter {
 			to: [row.from],
 			replyTo: askId,
 			fyi: true,
+			[SKIP_OF]: askId,
 			// The ask's text goes in a quote line: a tag in it is shown, not re-sent (an fyi that tags is refused).
 			body: `${member} passed on this (not theirs to answer):
 

@@ -234,3 +234,51 @@ test('skipAsk works when the ask\'s first line tags someone else: the text is qu
 		assert.match(fyi.body, /^> @van @nate please check$/m);
 		assert.deepEqual(brief(await adapter.attention('nate')), []);
 	}));
+
+// Review findings 2 and 3 (2026-12-03): a skip is not a reply. It must not close the asks above it in the thread,
+// and it must not resolve an `ask: decide` message for the others asked.
+
+test('skipAsk of a reply in a chain leaves the earlier ask above it open', () =>
+	withAdapter(async (adapter) => {
+		const first = await send(adapter, { subject: 'First', body: 'Can you look?', expectsReply: true });
+		await tick();
+		const second = await adapter.sendMessage({ from: 'cy', to: ['van'], replyTo: first.id, body: 'And this part?', expectsReply: true });
+		await tick();
+		await adapter.skipAsk('van', second.id);
+		const rows = await adapter.attention('van');
+		assert.deepEqual(rows.map((r) => r.askId), [first.id], 'the earlier ask stays; only the skipped one leaves');
+		const skipMsg = (await adapter.listInbox('cy'))[0];
+		assert.equal((await adapter._readRawMessage(skipMsg.id)).skipOf, second.id, 'the skip reply carries skipOf');
+	}));
+
+test('skipAsk of a reply-wanted message by one person does not resolve it for the others asked', () =>
+	withAdapter(async (adapter) => {
+		const ask = await send(adapter, { to: ['van', 'nate'], subject: 'Both', body: 'Who can look?', ask: 'decide', expectsReply: true });
+		assert.equal((await adapter._readRawMessage(ask.id)).ask, 'decide', 'fixture: an explicit decide');
+		await adapter.skipAsk('van', ask.id);
+		const raw = await adapter._readRawMessage(ask.id);
+		assert.equal(raw.resolvedBy, undefined, 'a skip is not an answer');
+		assert.deepEqual(brief(await adapter.attention('nate')), ['reply:Both:'], 'still open for nate');
+		assert.ok((await adapter.listInbox('nate')).some((m) => m.id === ask.id), 'still in nate\'s inbox');
+	}));
+
+test('a skipOf field cannot be set by a caller of sendMessage', () =>
+	withAdapter(async (adapter) => {
+		const first = await send(adapter, { subject: 'First', expectsReply: true });
+		const out = await adapter.sendMessage({ from: 'van', to: ['ivy'], replyTo: first.id, body: 'done', skipOf: first.id });
+		assert.equal((await adapter._readRawMessage(out.id)).skipOf, undefined);
+		assert.deepEqual(await adapter.attention('van'), [], 'a plain reply still counts as a reply');
+	}));
+
+test('inboxSections: a skipped reply-wanted message or tag leaves Needs you, the ask above it stays', () =>
+	withAdapter(async (adapter) => {
+		const first = await send(adapter, { subject: 'First', expectsReply: true });
+		await tick();
+		const second = await adapter.sendMessage({ from: 'cy', to: ['van'], replyTo: first.id, body: 'And this?', expectsReply: true });
+		await tick();
+		const tag = await send(adapter, { to: ['cy'], subject: 'Tagged', body: 'see @van here' });
+		await adapter.skipAsk('van', second.id);
+		await adapter.skipAsk('van', tag.id);
+		const { needs } = await adapter.inboxSections('van');
+		assert.deepEqual(Object.keys(needs), [first.id]);
+	}));
