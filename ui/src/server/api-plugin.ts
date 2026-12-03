@@ -192,6 +192,8 @@ interface MessagingAdapter {
 	questionStates?(): Promise<Map<string, FoldedAsk>>;
 	listQuestions?(member: string): Promise<{ waitingOnMe: WaitingItem[]; asked: unknown[] }>;
 	waitingCounts?(): Promise<Record<string, number>>;
+	/** What a member owes, one row per open ask (PollenSense; the file adapter has it, attention.mjs). */
+	attention?(member: string, opts?: { folded?: Map<string, FoldedAsk> }): Promise<unknown[]>;
 	/** Inbox sections and pins (the file adapter has them; without them every inbox message is FYI). */
 	inboxSections?(
 		member: string,
@@ -1570,6 +1572,16 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const member = decodeURIComponent(waitingMatch[1]);
 						if (!messagingAdapter.listQuestions) return json(res, { waitingOnMe: [], asked: [] });
 						return json(res, await messagingAdapter.listQuestions(member));
+					}
+
+					// What a member owes, one row per open ask (PollenSense; plan point 3): the Needs you list.
+					const attentionMatch = path.match(/^\/api\/members\/([^/]+)\/attention$/);
+					if (attentionMatch && method === 'GET') {
+						const member = decodeURIComponent(attentionMatch[1]);
+						if (!messagingAdapter.attention) return json(res, { error: 'This messaging adapter has no attention list.' }, 501);
+						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						return json(res, { needs: await messagingAdapter.attention(member) });
 					}
 
 					// Bodies for a whole thread in one round trip — the dashboard opens
