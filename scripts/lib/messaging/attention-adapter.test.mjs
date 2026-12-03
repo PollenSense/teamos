@@ -151,3 +151,75 @@ test('the state file keeps pins and unknown keys when a skip is written, and wri
 		assert.equal(after.other, 1);
 		assert.deepEqual(Object.keys(after.skipped), ['x#']);
 	}));
+
+// skipAsk (plan point 4): the row leaves the list, the asker gets one FYI, a person's card skip is a dismissal.
+
+test('skipAsk on a card by a person: row gone, card dismissed for everyone, one FYI to the asker', () =>
+	withAdapter(async (adapter, dir) => {
+		const ask = await cardAsk(adapter, { to: ['van', 'nate'] });
+		const res = await adapter.skipAsk('van', ask.id, 'q1');
+		assert.equal(res.skipped, true);
+		assert.deepEqual(brief(await adapter.attention('van')), ['card:Palette:q2']);
+		assert.deepEqual(brief(await adapter.attention('nate')), ['card:Palette:q2'], 'dismissed clears q1 for nate too');
+		const fyi = await adapter._readRawMessage(res.messageId);
+		assert.deepEqual(fyi.to, ['ivy']);
+		assert.equal(fyi.from, 'van');
+		assert.equal(fyi.replyTo, ask.id);
+		assert.equal(fyi.fyi, true);
+		assert.match(fyi.body, /van passed on this.*Meadow or Sky\?/);
+		assert.deepEqual(fyi.answers, [{ ask: ask.id, q: 'q1', dismissed: true }]);
+		assert.ok(`${ask.id}#q1` in readInboxState(inboxStatePath(dir, 'van')).skipped);
+	}));
+
+test('skipAsk on a card by an agent: no dismissal, the skip is its own', () =>
+	withAdapter(async (adapter) => {
+		const ask = await adapter.sendMessage({
+			from: 'van',
+			to: ['cy', 'ivy'],
+			subject: 'Which host?',
+			body: '1. Which host?',
+			questions: [{ text: 'Which host?', options: ['A', 'B'], recommend: 1 }],
+		});
+		const res = await adapter.skipAsk('cy', ask.id, 'q1');
+		assert.equal(res.skipped, true);
+		assert.deepEqual(brief(await adapter.attention('cy')), []);
+		assert.deepEqual(brief(await adapter.attention('ivy')), ['card:Which host?:q1'], 'still open for ivy');
+	}));
+
+test('skipAsk on a reply-wanted message and on a tag: key without a question id, no answers', () =>
+	withAdapter(async (adapter, dir) => {
+		const reply = await send(adapter, { subject: 'Reply please', body: 'Can you look?', expectsReply: true });
+		await tick();
+		const tag = await send(adapter, { to: ['cy'], subject: 'Tagged', body: 'see @van here' });
+		const a = await adapter.skipAsk('van', reply.id);
+		const b = await adapter.skipAsk('van', tag.id, null);
+		assert.deepEqual(brief(await adapter.attention('van')), []);
+		const state = readInboxState(inboxStatePath(dir, 'van')).skipped;
+		assert.deepEqual(Object.keys(state).sort(), [`${reply.id}#`, `${tag.id}#`].sort());
+		for (const r of [a, b]) {
+			const fyi = await adapter._readRawMessage(r.messageId);
+			assert.equal(fyi.answers, undefined);
+			assert.deepEqual(fyi.to, ['ivy']);
+		}
+	}));
+
+test('skipAsk twice changes nothing and sends nothing the second time', () =>
+	withAdapter(async (adapter) => {
+		const reply = await send(adapter, { subject: 'Reply please', expectsReply: true });
+		await adapter.skipAsk('van', reply.id);
+		const again = await adapter.skipAsk('van', reply.id);
+		assert.deepEqual(again, { skipped: false });
+		const ivyInbox = await adapter.listInbox('ivy');
+		assert.equal(ivyInbox.length, 1, 'one FYI only');
+	}));
+
+test('skipAsk refuses an ask that is not on the member\'s list (404) and writes nothing', () =>
+	withAdapter(async (adapter, dir) => {
+		const info = await send(adapter, { subject: 'Info', fyi: true });
+		const ask = await cardAsk(adapter);
+		await assert.rejects(adapter.skipAsk('van', info.id), (e) => e.status === 404);
+		await assert.rejects(adapter.skipAsk('van', ask.id, 'q9'), (e) => e.status === 404);
+		await assert.rejects(adapter.skipAsk('nate', ask.id, 'q1'), (e) => e.status === 404, 'nate is not asked');
+		assert.deepEqual(readInboxState(inboxStatePath(dir, 'van')).skipped, {});
+		assert.deepEqual(await adapter.listInbox('ivy'), []);
+	}));

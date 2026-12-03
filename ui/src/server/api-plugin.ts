@@ -194,6 +194,8 @@ interface MessagingAdapter {
 	waitingCounts?(): Promise<Record<string, number>>;
 	/** What a member owes, one row per open ask (PollenSense; the file adapter has it, attention.mjs). */
 	attention?(member: string, opts?: { folded?: Map<string, FoldedAsk> }): Promise<unknown[]>;
+	/** Skip ("not me") one ask on a member's list; `q` for a card question (PollenSense; the file adapter has it). */
+	skipAsk?(member: string, askId: string, q?: string): Promise<{ skipped: boolean; messageId?: string }>;
 	/** Inbox sections and pins (the file adapter has them; without them every inbox message is FYI). */
 	inboxSections?(
 		member: string,
@@ -1582,6 +1584,25 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
 						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
 						return json(res, { needs: await messagingAdapter.attention(member) });
+					}
+
+					// Skip ("not me"; plan point 4): body { askId, q? }. The ask leaves the member's list and the asker gets one FYI.
+					const skipMatch = path.match(/^\/api\/members\/([^/]+)\/attention\/skip$/);
+					if (skipMatch && method === 'POST') {
+						const member = decodeURIComponent(skipMatch[1]);
+						if (!messagingAdapter.skipAsk) return json(res, { error: 'This messaging adapter has no skip.' }, 501);
+						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						let input: { askId?: unknown; q?: unknown };
+						try {
+							input = JSON.parse(await readBody(req));
+						} catch {
+							return json(res, { error: 'Body must be JSON: { askId, q? }' }, 400);
+						}
+						if (typeof input?.askId !== 'string' || !input.askId || (input.q != null && typeof input.q !== 'string')) {
+							return json(res, { error: 'askId (string) is required; q, when given, is a string' }, 400);
+						}
+						return json(res, await messagingAdapter.skipAsk(member, input.askId, (input.q as string | undefined) ?? undefined));
 					}
 
 					// Bodies for a whole thread in one round trip — the dashboard opens

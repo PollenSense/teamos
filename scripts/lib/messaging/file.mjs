@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { isEffort, optionalEffort } from '../effort.mjs';
 import { pathExists } from '../util.mjs';
 import { applyAttachmentsToBody, isAttachmentName, prepareAttachments, removeAttachments, writeAttachments } from './attachments.mjs';
-import { attentionRows } from './attention.mjs';
+import { askKey, attentionRows } from './attention.mjs';
 import { inboxStatePath, readInboxState, updateInboxState } from './inbox-state.mjs';
 import { classifyInbox, countNeeds, readMarks, repliedIds, textMatches, validateMarks } from './inbox-rules.mjs';
 import { findMentions, missingFromCc, readMentions, refuseTagOnFyi } from './mentions.mjs';
@@ -1220,5 +1220,34 @@ export class FileMessagingAdapter {
 		const replied = await this._repliedAmong(member, candidates);
 		const skipped = new Set(Object.keys(readInboxState(this._statePath(member)).skipped));
 		return attentionRows(member, { waiting, messages, withCards, replied, skipped, ...(now === undefined ? {} : { now }) });
+	}
+
+	/**
+	 * Skip ("not me", PollenSense plan point 4): the ask leaves `member`'s attention list and the asker hears it in one
+	 * short FYI reply in the thread. A card question skipped by a person is also recorded as dismissed in that reply, so
+	 * it clears for everyone (an agent cannot dismiss; its skip stays its own). `q` is the question id for a card, absent
+	 * for a reply-wanted message or a tag. Only an ask on the member's own list can be skipped (404 otherwise); skipping
+	 * one twice changes nothing. Returns `{ skipped, messageId? }`.
+	 */
+	async skipAsk(member, askId, q) {
+		const key = askKey(askId, q);
+		if (key in readInboxState(this._statePath(member)).skipped) return { skipped: false };
+		const row = (await this.attention(member)).find((r) => r.askId === askId && (r.q ?? null) === (q ?? null));
+		if (!row) throw Object.assign(new Error(`skipAsk: ${key} is not an open ask for ${member}`), { status: 404 });
+		const dismiss = row.kind === 'card' && (await this.humanMembers()).has(member);
+		const sent = await this.sendMessage({
+			from: member,
+			to: [row.from],
+			replyTo: askId,
+			fyi: true,
+			body: `${member} passed on this (not theirs to answer): ${row.text}`,
+			...(dismiss ? { answers: [{ ask: askId, q, dismissed: true }] } : {}),
+		});
+		updateInboxState(this._statePath(member), (state) => {
+			if (key in state.skipped) return false;
+			state.skipped[key] = new Date().toISOString();
+			return true;
+		});
+		return { skipped: true, messageId: sent.id };
 	}
 }
