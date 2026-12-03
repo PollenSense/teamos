@@ -1315,7 +1315,10 @@ export class FileMessagingAdapter {
 			to: [row.from],
 			replyTo: askId,
 			fyi: true,
-			body: `${member} passed on this (not theirs to answer): ${row.text}`,
+			// The ask's text goes in a quote line: a tag in it is shown, not re-sent (an fyi that tags is refused).
+			body: `${member} passed on this (not theirs to answer):
+
+> ${row.text}`,
 			...(dismiss ? { answers: [{ ask: askId, q, dismissed: true }] } : {}),
 		});
 		updateInboxState(this._statePath(member), (state) => {
@@ -1375,7 +1378,7 @@ export class FileMessagingAdapter {
 			if (!msg) continue; // deleted meanwhile
 			await this._appendToMailbox(member, 'inbox', id);
 			released.push(id);
-			lines.push(`- ${oneLine(msg.from)}: ${oneLine(msg.subject) || '(no subject)'} (held ${heldAt.slice(0, 16).replace('T', ' ')}Z)`);
+			lines.push(`> - ${oneLine(msg.from)}: ${oneLine(msg.subject) || '(no subject)'} (held ${heldAt.slice(0, 16).replace('T', ' ')}Z)`);
 		}
 		if (lines.length === 0) return { away: null, released: [] };
 		const summary = await this.sendMessage({
@@ -1383,7 +1386,7 @@ export class FileMessagingAdapter {
 			to: [member],
 			subject: `Held while you were away: ${lines.length} ${lines.length === 1 ? 'ask' : 'asks'}`,
 			fyi: true,
-			body: `These came in while your away switch was on. They are in your inbox now, under Needs you.\n\n${lines.join('\n')}`,
+			body: `These came in while your away switch was on. They are in your inbox now, under Needs you. (Quoted, so a tag in a subject is not sent again.)\n\n${lines.join('\n')}`,
 		});
 		return { away: null, released, summaryId: summary.id };
 	}

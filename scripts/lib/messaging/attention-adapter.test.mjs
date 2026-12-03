@@ -166,7 +166,7 @@ test('skipAsk on a card by a person: row gone, card dismissed for everyone, one 
 		assert.equal(fyi.from, 'van');
 		assert.equal(fyi.replyTo, ask.id);
 		assert.equal(fyi.fyi, true);
-		assert.match(fyi.body, /van passed on this.*Meadow or Sky\?/);
+		assert.match(fyi.body, /van passed on this[^\n]*\n\n> [^\n]*Meadow or Sky\?/);
 		assert.deepEqual(fyi.answers, [{ ask: ask.id, q: 'q1', dismissed: true }]);
 		assert.ok(`${ask.id}#q1` in readInboxState(inboxStatePath(dir, 'van')).skipped);
 	}));
@@ -222,4 +222,15 @@ test('skipAsk refuses an ask that is not on the member\'s list (404) and writes 
 		await assert.rejects(adapter.skipAsk('nate', ask.id, 'q1'), (e) => e.status === 404, 'nate is not asked');
 		assert.deepEqual(readInboxState(inboxStatePath(dir, 'van')).skipped, {});
 		assert.deepEqual(await adapter.listInbox('ivy'), []);
+	}));
+
+test('skipAsk works when the ask\'s first line tags someone else: the text is quoted, so the FYI tags nobody', () =>
+	withAdapter(async (adapter) => {
+		const ask = await send(adapter, { to: ['van', 'nate'], subject: 'Both', body: '@van @nate please check', expectsReply: true });
+		const out = await adapter.skipAsk('nate', ask.id);
+		const fyi = await adapter._readRawMessage(out.messageId);
+		assert.equal(fyi.fyi, true);
+		assert.equal(fyi.mentions, undefined);
+		assert.match(fyi.body, /^> @van @nate please check$/m);
+		assert.deepEqual(brief(await adapter.attention('nate')), []);
 	}));

@@ -143,3 +143,14 @@ test('the state file keeps other keys; a file without away keys reads as not awa
 		assert.equal(raw.extra, 1, 'unknown keys survive');
 		assert.equal(typeof raw.away.since, 'string');
 	}));
+
+test('a held subject that tags someone does not break the release summary (lines are quoted)', () =>
+	withAdapter(async (adapter) => {
+		await adapter.setAway('van', true);
+		const held = await send(adapter, { to: ['van', 'nate'], subject: 'ping @nate about x', expectsReply: true });
+		const out = await adapter.setAway('van', false);
+		assert.deepEqual(out.released, [held.id]);
+		const summary = await adapter._readRawMessage(out.summaryId);
+		assert.equal(summary.mentions, undefined);
+		assert.match(summary.body, /^> - ivy: ping @nate about x \(held /m);
+	}));
