@@ -62,6 +62,7 @@ test('urgent goes through; a card waiting on someone else is not held for an awa
 		const urgent = await send(adapter, { subject: 'Outage', expectsReply: true, urgent: true });
 		const other = await card(adapter, { to: ['nate'], cc: ['van'] });
 		assert.equal(urgent.held, undefined);
+		assert.equal((await adapter.readMessage(urgent.id)).urgent, true, 'the mark reads back from the file');
 		assert.equal(other.held, undefined);
 		assert.deepEqual((await inboxIds(adapter, 'van')).sort(), [urgent.id, other.id].sort());
 		assert.equal((await adapter.attention('van')).length, 1, 'the urgent ask is on the list');

@@ -144,7 +144,8 @@ function normalizeMessage(metadata, body) {
 		resolvedBy: optionalString(metadata.resolvedBy),
 		resolvedAt: optionalString(metadata.resolvedAt),
 		resolution: optionalString(metadata.resolution),
-		...(metadata.urgent === true ? { urgent: true } : {}),
+		// Frontmatter values are strings: `urgent: true` reads back as 'true'.
+		...(metadata.urgent === true || (typeof metadata.urgent === 'string' && metadata.urgent.trim().toLowerCase() === 'true') ? { urgent: true } : {}),
 		body,
 	};
 }

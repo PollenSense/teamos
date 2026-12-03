@@ -249,6 +249,11 @@ const MARK_PROPS = {
 		description:
 			'You need a written answer that is not a choice between options (a choice is a `questions` card). Stays in the recipients\' "Needs you" until they reply in the thread. Cannot be combined with `fyi`.',
 	},
+	urgent: {
+		type: 'boolean',
+		description:
+			'Deliver an ask to a person even while they are away (PollenSense). Only for an outage, an exposed credential or a deadline within days. Without it, an ask to an away person is held and delivered when they come back; the result lists them under `held`. Before asking a person, read whether they are away; if they are, park the item rather than marking it urgent.',
+	},
 };
 
 const ANSWERS_SCHEMA = {
@@ -810,8 +815,8 @@ async function handleToolCall(name, args) {
 	await checkIdentity(name, args);
 	switch (name) {
 		case 'send_message': {
-			const { to, subject, body, cc, replyTo, projectCode, questions, answers, fyi, expectsReply, effort, ask, defaultBy } = args;
-			const { id, sentAt, questionsAppended, mentioned, addedToCc } = await adapter.sendMessage({
+			const { to, subject, body, cc, replyTo, projectCode, questions, answers, fyi, expectsReply, urgent, effort, ask, defaultBy } = args;
+			const { id, sentAt, questionsAppended, mentioned, addedToCc, held } = await adapter.sendMessage({
 				from: resolveMember(args),
 				to,
 				cc,
@@ -828,6 +833,7 @@ async function handleToolCall(name, args) {
 				answers,
 				fyi,
 				expectsReply,
+				urgent,
 			});
 			return textResult({
 				id,
@@ -836,6 +842,7 @@ async function handleToolCall(name, args) {
 				cc: [...(cc ?? []), ...(addedToCc ?? [])],
 				...(mentioned ? { mentioned } : {}),
 				...(addedToCc ? { addedToCc } : {}),
+				...(held ? { held } : {}),
 				...(questionsAppended
 					? { note: 'The body did not contain every question, so a numbered "Questions" block was appended.' }
 					: {}),
@@ -843,7 +850,7 @@ async function handleToolCall(name, args) {
 		}
 
 		case 'supersede_message': {
-			const { supersedes, to, subject, body, cc, replyTo, projectCode, questions, fyi, expectsReply, effort, ask, defaultBy } = args;
+			const { supersedes, to, subject, body, cc, replyTo, projectCode, questions, fyi, expectsReply, urgent, effort, ask, defaultBy } = args;
 			const result = await adapter.supersedeMessage({
 				from: resolveMember(args),
 				supersedes,
@@ -858,6 +865,7 @@ async function handleToolCall(name, args) {
 				questions,
 				fyi,
 				expectsReply,
+				urgent,
 				ask,
 				default: args.default,
 				defaultBy,
