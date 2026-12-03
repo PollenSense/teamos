@@ -81,7 +81,8 @@ function optionalKeys(raw, state) {
 }
 
 /**
- * Read, change and write the state as one synchronous step (nothing in this process can interleave).
+ * Read, change and write the state as one synchronous step (nothing in this process can interleave). Other processes
+ * can: the messaging adapter wraps every call in its per-member lock (`_updateState`, sync-lock.mjs); use that.
  * `change(state)` mutates `state.pinned`, `state.skipped`, `state.away`, `state.held` or `state.released` and returns true when it changed anything.
  */
 export function updateInboxState(path, change) {

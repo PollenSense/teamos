@@ -10,6 +10,7 @@ import { classifyInbox, countNeeds, readMarks, repliedIds, textMatches, validate
 import { findMentions, missingFromCc, readMentions, refuseTagOnFyi } from './mentions.mjs';
 import { QuestionIndex } from './question-index.mjs';
 import { checkEntry, countQuestions, ensureQuestionsInBody, parseAnswers, readAnswers, readQuestions, validateQuestions, waitingCounts, waitingOn } from './questions.mjs';
+import { withLockSync } from './sync-lock.mjs';
 
 /**
  * File-based messaging adapter.
@@ -662,7 +663,7 @@ export class FileMessagingAdapter {
 
 	/** Drop `id` from `member`'s held list; true when it was there. */
 	_unhold(member, id) {
-		return updateInboxState(this._statePath(member), (state) => {
+		return this._updateState(member, (state) => {
 			if (!(id in state.held)) return false;
 			delete state.held[id];
 			return true;
@@ -672,7 +673,7 @@ export class FileMessagingAdapter {
 	/** Record `id` as held for `member` when their away switch is on; true when held. One synchronous step. */
 	_holdIfAway(member, id) {
 		let held = false;
-		updateInboxState(this._statePath(member), (state) => {
+		this._updateState(member, (state) => {
 			if (!state.away) return false;
 			held = true;
 			if (id in state.held) return false;
@@ -1171,9 +1172,19 @@ export class FileMessagingAdapter {
 		return inboxStatePath(this.teamDir, member);
 	}
 
+	/**
+	 * Read, change and write `member`'s inbox-state.json (see inbox-state.mjs) under the member's lock in
+	 * team/.logs/locks/ (outside the Drive sync): the MCP servers and the dashboard are separate processes, and a
+	 * hold racing a release could otherwise lose an id (review finding 6). `_stateLockOptions` is for tests.
+	 */
+	_updateState(member, change) {
+		const dir = join(this.teamDir, '.logs', 'locks');
+		return withLockSync(dir, `inbox-state-${member}`, () => updateInboxState(this._statePath(member), change), this._stateLockOptions);
+	}
+
 	/** Drop a pin; a no-op when there is none (and no file is written then). */
 	_unpin(member, id) {
-		updateInboxState(this._statePath(member), (state) => {
+		this._updateState(member, (state) => {
 			if (!(id in state.pinned)) return false;
 			delete state.pinned[id];
 			return true;
@@ -1187,7 +1198,7 @@ export class FileMessagingAdapter {
 		if (!(await this._readMailbox(member, 'inbox')).includes(id)) {
 			throw Object.assign(new Error(`pinMessage: ${id} is not in ${member}'s inbox`), { status: 404 });
 		}
-		updateInboxState(this._statePath(member), (state) => {
+		this._updateState(member, (state) => {
 			if (id in state.pinned) return false;
 			state.pinned[id] = new Date().toISOString();
 			return true;
@@ -1337,7 +1348,7 @@ export class FileMessagingAdapter {
 > ${row.text}`,
 			...(dismiss ? { answers: [{ ask: askId, q, dismissed: true }] } : {}),
 		});
-		updateInboxState(this._statePath(member), (state) => {
+		this._updateState(member, (state) => {
 			if (key in state.skipped) return false;
 			state.skipped[key] = new Date().toISOString();
 			return true;
@@ -1371,7 +1382,7 @@ export class FileMessagingAdapter {
 		}
 		const now = new Date().toISOString();
 		if (on) {
-			updateInboxState(this._statePath(member), (state) => {
+			this._updateState(member, (state) => {
 				if (state.away) return false;
 				state.away = { since: now };
 				return true;
@@ -1382,7 +1393,7 @@ export class FileMessagingAdapter {
 		// (review finding 5), so a crash or a failed read part-way leaves the rest held and the release command, run
 		// again, delivers them (the inbox append ignores an id already there).
 		let taken = [];
-		updateInboxState(this._statePath(member), (state) => {
+		this._updateState(member, (state) => {
 			taken = Object.entries(state.held).sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]));
 			if (!state.away) return false;
 			state.away = null;
@@ -1401,7 +1412,7 @@ export class FileMessagingAdapter {
 				continue;
 			}
 			await this._appendToMailbox(member, 'inbox', id);
-			updateInboxState(this._statePath(member), (state) => {
+			this._updateState(member, (state) => {
 				if (!(id in state.held)) return false;
 				delete state.held[id];
 				state.released[id] = now;
