@@ -766,7 +766,9 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		if (!me.name) return false;
 		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
 		const target = (manifest.members ?? []).find((m: any) => m.name === member);
-		if (target?.type !== 'human') return true;
+		// A name outside the roster (e.g. an encoded `van/.`, which joins to van's folder) is refused, never treated as an agent.
+		if (!target) return false;
+		if (target.type !== 'human') return true;
 		return mayActFor(req, member);
 	}
 

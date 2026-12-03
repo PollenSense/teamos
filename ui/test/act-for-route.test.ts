@@ -168,3 +168,14 @@ test('per-message routes unlocked (localhost dev): work without a signed-in memb
 	assert.equal((await call(handler, `/api/members/van/inbox/${encodeURIComponent(sent.id)}/archive`, null)).status, 200);
 	assert.equal((await call(handler, '/api/members/van/todos', null, '{"items":[]}', 'PUT')).status, 200);
 });
+
+test('per-message routes: a name that is no member (e.g. an encoded "van/.") gets 403 and touches nothing', async () => {
+	const { adapter, handler } = await setup();
+	const sent = await ask(adapter);
+	const id = encodeURIComponent(sent.id);
+	for (const name of ['van%2F.', 'ivy%2F..%2Fvan', 'nobody']) {
+		assert.equal((await call(handler, `/api/members/${name}/inbox/${id}/archive`, 'kris')).status, 403, name);
+		assert.equal((await call(handler, `/api/members/${name}/todos`, 'kris', '{"items":[]}', 'PUT')).status, 403, name);
+	}
+	assert.deepEqual(await inboxIds(adapter, 'van'), [sent.id]);
+});
