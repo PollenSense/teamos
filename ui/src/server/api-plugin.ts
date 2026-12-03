@@ -196,6 +196,8 @@ interface MessagingAdapter {
 	attention?(member: string, opts?: { folded?: Map<string, FoldedAsk> }): Promise<unknown[]>;
 	/** Skip ("not me") one ask on a member's list; `q` for a card question (PollenSense; the file adapter has it). */
 	skipAsk?(member: string, askId: string, q?: string): Promise<{ skipped: boolean; messageId?: string }>;
+	awayState?(member: string): Promise<{ away: { since: string } | null; held: number }>;
+	setAway?(member: string, on: boolean): Promise<{ away: { since: string } | null; released: string[]; summaryId?: string }>;
 	/** Inbox sections and pins (the file adapter has them; without them every inbox message is FYI). */
 	inboxSections?(
 		member: string,
@@ -1603,6 +1605,26 @@ export function teamosApi(opts: ApiOptions): Plugin {
 							return json(res, { error: 'askId (string) is required; q, when given, is a string' }, 400);
 						}
 						return json(res, await messagingAdapter.skipAsk(member, input.askId, (input.q as string | undefined) ?? undefined));
+					}
+
+					// Away switch (PollenSense; plan point 6b). GET: { away: { since } | null, held }. POST { on: boolean }:
+					// on = new asks to the person are held; off = every held ask is delivered with one FYI summary. People only
+					// (the adapter answers 400 for an agent). Posting off when already off still releases anything held.
+					const awayMatch = path.match(/^\/api\/members\/([^/]+)\/away$/);
+					if (awayMatch && (method === 'GET' || method === 'POST')) {
+						const member = decodeURIComponent(awayMatch[1]);
+						if (!messagingAdapter.awayState || !messagingAdapter.setAway) return json(res, { error: 'This messaging adapter has no away switch.' }, 501);
+						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						if (method === 'GET') return json(res, await messagingAdapter.awayState(member));
+						let input: { on?: unknown };
+						try {
+							input = JSON.parse(await readBody(req));
+						} catch {
+							return json(res, { error: 'Body must be JSON: { on: boolean }' }, 400);
+						}
+						if (typeof input?.on !== 'boolean') return json(res, { error: 'on (boolean) is required' }, 400);
+						return json(res, await messagingAdapter.setAway(member, input.on));
 					}
 
 					// Bodies for a whole thread in one round trip — the dashboard opens

@@ -235,6 +235,14 @@ export const api = {
 			`/api/members/${encodeURIComponent(member)}/threads/${encodeURIComponent(threadId)}/archive`,
 			{},
 		),
+	/** The person's away switch (plan point 6b): on holds new asks; off delivers them with one FYI summary. */
+	getAway: (member: string) =>
+		get<{ away: { since: string } | null; held: number }>(`/api/members/${encodeURIComponent(member)}/away`),
+	setAway: (member: string, on: boolean) =>
+		post<{ away: { since: string } | null; released: string[]; summaryId?: string }>(
+			`/api/members/${encodeURIComponent(member)}/away`,
+			{ on },
+		),
 	unarchiveMessage: (member: string, id: string) =>
 		post<{ ok: boolean }>(
 			`/api/members/${encodeURIComponent(member)}/archives/${encodeURIComponent(id)}/unarchive`,

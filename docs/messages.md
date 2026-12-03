@@ -324,6 +324,15 @@ A decide stays open (in the human's **Needs you** view) until it is answered:
 
 There is no default-applied close: `resolves` is refused. To withdraw a question that went moot, supersede it with an fyi saying so; a superseded decide drops out of **Needs you**.
 
+### Away switch (PollenSense)
+
+A person can switch **away** on in the dashboard (`POST /api/members/<name>/away {"on": true}`; `GET` reads `{ away, held }`). While it is on, a new message that needs them (a question that waits on them, `expectsReply` with them in `to`, or an `@name` tag of them) is **held**: it is stored as usual but not put in their inbox. The sender learns it from the send result, which lists the person under `held`. When the switch goes off, every held message is delivered at once and the person gets ONE FYI listing them (sender, subject, when held). FYI mail and replies that need nothing are delivered normally. Only people have the switch.
+
+- **Agents:** when a send result lists someone under `held`, park the item (say so in your todo notes) instead of re-sending or nagging; the ask reaches them on their return.
+- **`urgent: true`** on `send_message` / `supersede_message` delivers despite the switch. Only for an outage, an exposed credential or a deadline within days.
+- **Undo / release from the shell:** `node teamos/scripts/away-release.mjs --workspace <project root> <name>` turns the switch off and delivers everything held (`--check` only reads). Use it if the dashboard is not at hand or the feature is backed out while messages are held.
+- State lives in the member's `inbox-state.json` (`away`, `held`, `released`).
+
 ## MCP Tools
 
 These are the tools the messaging adapter exposes to the agent. The contract is designed to be portable to a real email backend — the shape maps cleanly onto SMTP send + IMAP fetch/move.
