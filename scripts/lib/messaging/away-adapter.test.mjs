@@ -214,3 +214,21 @@ test('release: a failure part-way leaves every undelivered id held; delivered on
 		assert.deepEqual(state(dir, 'van').held, {});
 		assert.deepEqual((await inboxIds(adapter, 'van')).filter((id) => id === ids[0]).length, 1);
 	}));
+
+test('release: two releases at once deliver each held ask once and list it in exactly one summary', () =>
+	withAdapter(async (adapter, dir) => {
+		await adapter.setAway('van', true);
+		const a = await card(adapter);
+		await tick();
+		const b = await send(adapter, { subject: 'Reply please', expectsReply: true });
+		const [r1, r2] = await Promise.all([adapter.setAway('van', false), adapter.setAway('van', false)]);
+		const all = [...r1.released, ...r2.released].sort();
+		assert.deepEqual(all, [a.id, b.id].sort(), 'each id reported by exactly one release');
+		const inbox = await adapter.listInbox('van');
+		assert.equal(inbox.filter((m) => m.id === a.id).length, 1);
+		assert.equal(inbox.filter((m) => m.id === b.id).length, 1);
+		const summaries = inbox.filter((m) => /^Held while you were away/.test(m.subject));
+		const listed = summaries.reduce((n, m) => n + Number(m.subject.match(/: (\d+) ask/)[1]), 0);
+		assert.equal(listed, 2, 'the summaries together list the two asks once');
+		assert.deepEqual(state(dir, 'van').held, {});
+	}));

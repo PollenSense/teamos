@@ -1412,12 +1412,16 @@ export class FileMessagingAdapter {
 				continue;
 			}
 			await this._appendToMailbox(member, 'inbox', id);
-			this._updateState(member, (state) => {
+			// Only the release that takes the id out of `held` reports it: two releases at once (a double click, the
+			// dashboard and the release command together) both see the same held list, and each id must reach exactly
+			// one summary (second review, finding 1).
+			const mine = this._updateState(member, (state) => {
 				if (!(id in state.held)) return false;
 				delete state.held[id];
 				state.released[id] = now;
 				return true;
 			});
+			if (!mine) continue;
 			released.push(id);
 			lines.push(`> - ${oneLine(msg.from)}: ${oneLine(msg.subject) || '(no subject)'} (held ${heldAt.slice(0, 16).replace('T', ' ')}Z)`);
 		}
