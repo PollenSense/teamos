@@ -1768,11 +1768,18 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
 						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
 						if (!(await mayActFor(req, member))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
+						// The inbox is read here without a fallback: an empty list after a failed read must not answer 200.
+						let inboxIds: Set<string>;
+						try {
+							inboxIds = new Set((await messagingAdapter.listInbox(member)).map((e) => e.id));
+						} catch {
+							return json(res, { error: 'The inbox could not be read; nothing was archived.' }, 503);
+						}
 						const thread = (await buildThreads(member)).find((t) => t.id === threadId);
 						if (!thread) return json(res, { error: 'No such thread for this member' }, 404);
 						const archived: string[] = [];
 						for (const m of thread.messages) {
-							if (!m.boxes.includes('inbox')) continue;
+							if (!inboxIds.has(m.id)) continue;
 							await messagingAdapter.archiveMessage(member, m.id);
 							archived.push(m.id);
 						}

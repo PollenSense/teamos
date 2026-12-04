@@ -670,16 +670,25 @@ export class FileMessagingAdapter {
 		});
 	}
 
-	/** Record `id` as held for `member` when their away switch is on; true when held. One synchronous step. */
+	/**
+	 * Record `id` as held for `member` when their away switch is on; true when held. One synchronous step.
+	 * When the member's state lock cannot be had (ELOCKED) the ask is delivered, not held: a send never fails
+	 * part-way because of the away switch (CodeRabbit #29); an away person seeing one ask early is the safe side.
+	 */
 	_holdIfAway(member, id) {
 		let held = false;
-		this._updateState(member, (state) => {
-			if (!state.away) return false;
-			held = true;
-			if (id in state.held) return false;
-			state.held[id] = new Date().toISOString();
-			return true;
-		});
+		try {
+			this._updateState(member, (state) => {
+				if (!state.away) return false;
+				held = true;
+				if (id in state.held) return false;
+				state.held[id] = new Date().toISOString();
+				return true;
+			});
+		} catch (err) {
+			if (err?.code !== 'ELOCKED') throw err;
+			return false;
+		}
 		return held;
 	}
 
@@ -1336,8 +1345,11 @@ export class FileMessagingAdapter {
 		const held = new Set(Object.keys(state.held));
 		return attentionRows(member, {
 			waiting: waiting.filter((w) => !held.has(w.askId)),
-			// A decide closed by a recipient's reply no longer asks anyone to reply; a tag of this member is its own ask.
-			messages: messages.filter((m) => !held.has(m.id) && !(m.resolvedBy && !m.mentions?.includes(member))),
+			// A decide closed by a recipient's reply no longer asks anyone to reply; a tag of this member is its own ask
+			// (kept as a mention row, never a reply row, even when the member is also in `to`).
+			messages: messages
+				.filter((m) => !held.has(m.id) && !(m.resolvedBy && !m.mentions?.includes(member)))
+				.map((m) => (m.resolvedBy ? { ...m, expectsReply: false } : m)),
 			withCards,
 			replied,
 			skipped,

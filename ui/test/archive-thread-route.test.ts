@@ -115,3 +115,18 @@ test('404 for an unknown member or a thread the member does not have; GET is not
 	assert.notEqual((await call(handler, `/api/members/van/threads/${encodeURIComponent(root.id)}/archive`, 'GET')).status, 200);
 	assert.equal((await inboxIds(adapter, 'van')).length, 4);
 });
+
+test('a failed inbox read answers 503 and archives nothing', async () => {
+	const { adapter, handler } = await setup();
+	const { root } = await threeMessageThread(adapter);
+	const before = await inboxIds(adapter, 'van');
+	const realList = adapter.listInbox.bind(adapter);
+	const realSections = adapter.inboxSections.bind(adapter);
+	adapter.listInbox = async () => { throw new Error('disk'); };
+	adapter.inboxSections = async () => { throw new Error('disk'); };
+	const r = await call(handler, `/api/members/van/threads/${encodeURIComponent(root.id)}/archive`);
+	adapter.listInbox = realList;
+	adapter.inboxSections = realSections;
+	assert.equal(r.status, 503);
+	assert.deepEqual(await inboxIds(adapter, 'van'), before);
+});
