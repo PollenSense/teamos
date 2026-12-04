@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { teamosApi } from '../src/server/api-plugin.js';
+import { parseInlineList, serializeRoles, teamosApi } from '../src/server/api-plugin.js';
 
 // Spec: inbox rework PR (pollen-bot docs/teamos-inbox-asks-pr.md) known limit 7, follow-up approved by Van 12/4.
 // With a locked (proxy) identity:
@@ -236,5 +236,13 @@ test('profile editor round trip with empty roles and a role holding a comma: a n
 		const save = JSON.stringify({ title: 'New', type: m.type, active: m.active !== false, roles: m.roles, description: m.description, body: 'B' });
 		assert.equal(await call(handler, `/api/members/${who}/profile`, who, save, 'PATCH'), 200, who);
 		assert.deepEqual((await getJson(handler, `/api/members/${who}`, who)).profile.meta.roles, roster().find((x) => x.name === who).roles, `${who} after save`);
+	}
+});
+
+test('serializeRoles and parseInlineList round-trip awkward roles (backslash, leading quote, comma, empty)', () => {
+	const cases = [[], ['a'], ['a', 'b'], ['x y\\', 'z'], ['a\\ b'], ['"q'], ["'q'"], ['sales, east', 'dev'], ['say "hi"'], [''], ['', 'a']];
+	for (const roles of cases) {
+		const text = serializeRoles(roles);
+		assert.deepEqual(parseInlineList(text.slice(1, -1)), roles, text);
 	}
 });

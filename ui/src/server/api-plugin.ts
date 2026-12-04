@@ -602,8 +602,10 @@ interface ProfileFields {
 	roles?: string[];
 }
 
-function serializeRoles(roles: string[]): string {
-	const escaped = roles.map((r) => (r.includes(',') || r.includes(' ') ? `"${r.replace(/"/g, '\\"')}"` : r));
+export function serializeRoles(roles: string[]): string {
+	// Quote anything parseInlineList would otherwise read differently: commas, spaces, a backslash, a leading quote.
+	const quoted = (r: string) => /[,\s\\]/.test(r) || /^["']/.test(r) || r === '';
+	const escaped = roles.map((r) => (quoted(r) ? `"${r.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : r));
 	return `[${escaped.join(', ')}]`;
 }
 
