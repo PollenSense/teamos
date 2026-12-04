@@ -12,8 +12,9 @@ import { join } from 'node:path';
  * for a step that takes about a millisecond.
  *
  * `dir` must be local to the machine (`team/.logs/locks/`), never in the synced folder. A lock is stale, and taken
- * over: on this host when its process is gone, names this process (a leftover after a restart) or is older than
- * `liveStaleMs` (a live pid that old is taken to be reused); on another host when it is older than `staleMs`. One with
+ * over: on this host when its process is gone, names this process (a leftover after a restart) or names a live pid
+ * whose start time differs from the one recorded (a reused pid; where no start time can be read, a live pid older
+ * than `liveStaleMs` is taken to be reused); on another host when it is older than `staleMs`. One with
  * no readable content is judged by the file's age (`staleMs`). `waitMs` is longer than `staleMs`, so a lock left by a
  * crashed holder is taken over before a waiter gives up, except one whose pid was reused by a live process: that one
  * goes after `liveStaleMs`. Giving up throws an error with `code: 'ELOCKED'`.
@@ -30,6 +31,20 @@ function alive(pid) {
 		return true;
 	} catch (err) {
 		return err.code === 'EPERM';
+	}
+}
+
+/**
+ * When `pid` started, as the kernel counts it (field 22 of /proc/<pid>/stat, clock ticks since boot), or null where
+ * that cannot be read (no /proc, e.g. macOS). Same pid and same start = the same process; a reused pid differs.
+ */
+export function startOf(pid) {
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8');
+		const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+		return fields[19] || null; // fields[0] is field 3 (state)
+	} catch {
+		return null;
 	}
 }
 
@@ -55,8 +70,13 @@ function isStale(path, text, staleMs, liveStaleMs) {
 		if (info.host === hostname() && Number.isInteger(info.pid)) {
 			// The lock is taken and released inside one synchronous call, so a lock naming this process is a leftover
 			// (a restart that reused the pid). A dead holder's lock is free. A live one is kept past `staleMs`, so a
-			// slow holder is not overrun, but not for ever: after `liveStaleMs` its pid is taken to be a reused one.
+			// slow holder is not overrun. Whether the live pid is still the holder is checked by its start time
+			// (CodeRabbit #29): same start = the holder, kept however long it takes; another start = a reused pid,
+			// free. Only where the start cannot be read (no /proc, or a lock without `start`) does age decide: after
+			// `liveStaleMs` the pid is taken to be a reused one.
 			if (info.pid === process.pid || !alive(info.pid)) return true;
+			const start = typeof info.start === 'string' ? startOf(info.pid) : null;
+			if (start !== null) return start !== info.start;
 			return age > liveStaleMs;
 		}
 		return age > staleMs;
@@ -82,7 +102,8 @@ export function withLockSync(dir, name, fn, { staleMs = 2_000, liveStaleMs = 30_
 			if (err.code !== 'EEXIST') throw err;
 		}
 		if (fd !== undefined) {
-			mine = JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now() });
+			const start = startOf(process.pid);
+			mine = JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now(), ...(start ? { start } : {}) });
 			try {
 				writeSync(fd, mine);
 			} catch (err) {

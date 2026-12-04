@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { FileMessagingAdapter } from './file.mjs';
 import { inboxStatePath, readInboxState } from './inbox-state.mjs';
-import { withLockSync } from './sync-lock.mjs';
+import { startOf, withLockSync } from './sync-lock.mjs';
 
 // Review finding 6 of the inbox rework: inbox-state.json is read, changed and renamed by several processes (each
 // member's MCP server delivering or holding mail, the dashboard releasing, pinning, skipping). Without a lock a
@@ -68,6 +68,27 @@ test('a live pid older than liveStaleMs is taken to be reused and taken over; so
 		assert.equal(withLockSync(dir, 'self', () => 'ran', { waitMs: 50 }), 'ran');
 	})));
 
+test('a live holder whose start time matches is kept past liveStaleMs; a recorded start that differs is a reused pid (CodeRabbit #29)', () =>
+	tempDir((dir) => withLiveChild(async (pid) => {
+		const start = startOf(pid);
+		assert.ok(start, 'this test needs /proc');
+		assert.ok(Number(start) > Number(startOf(process.pid)), 'a later process has a later start time');
+		writeFileSync(join(dir, 'held.lock'), JSON.stringify({ pid, host: hostname(), at: Date.now() - 60_000, start }));
+		let ran = false;
+		assert.throws(() => withLockSync(dir, 'held', () => (ran = true), { waitMs: 60, staleMs: 10, liveStaleMs: 30 }), (err) => err.code === 'ELOCKED');
+		assert.equal(ran, false);
+		assert.ok(existsSync(join(dir, 'held.lock')), 'the verified holder keeps its lock');
+		writeFileSync(join(dir, 'reused2.lock'), JSON.stringify({ pid, host: hostname(), at: Date.now(), start: `${start}1` }));
+		assert.equal(withLockSync(dir, 'reused2', () => 'ran', { waitMs: 50 }), 'ran');
+	})));
+
+test('the lock records this process\'s start time', () =>
+	tempDir(async (dir) => {
+		const seen = withLockSync(dir, 'z', () => JSON.parse(readFileSync(join(dir, 'z.lock'), 'utf-8')));
+		assert.equal(seen.start, startOf(process.pid));
+		assert.match(seen.start, /^\d+$/);
+	}));
+
 test('a stale lock (old on another host, or its process gone) is taken over; the lock is removed after the step, also when it throws', () =>
 	tempDir(async (dir) => {
 		writeFileSync(join(dir, 'old.lock'), JSON.stringify({ pid: process.pid, host: `${hostname()}-other`, at: Date.now() - 60_000 }));
@@ -109,6 +130,20 @@ test('the adapter takes the per-member lock under team/.logs/locks for inbox-sta
 		assert.ok(readInboxState(inboxStatePath(dir, 'van')).away, 'written once the lock is free');
 		assert.equal(existsSync(lock), false, 'the adapter released its lock');
 		assert.equal(existsSync(join(dir, 'members', 'van', 'inbox-state.json.lock')), false, 'no lock file in the synced folder');
+	})));
+
+test('an ask to a member whose state lock is held is delivered, not failed (CodeRabbit #29)', () =>
+	tempDir((dir) => withLiveChild(async (pid) => {
+		await writeFile(join(dir, 'members.json'), JSON.stringify({ members: [{ name: 'van', type: 'human' }, { name: 'ivy', type: 'ai' }] }));
+		const adapter = new FileMessagingAdapter(dir);
+		adapter._stateLockOptions = { waitMs: 60, staleMs: 10_000 };
+		await adapter.setAway('van', true);
+		mkdirSync(join(dir, '.logs', 'locks'), { recursive: true });
+		const lock = join(dir, '.logs', 'locks', 'inbox-state-van.lock');
+		writeFileSync(lock, JSON.stringify({ pid, host: hostname(), at: Date.now() }));
+		const sent = await adapter.sendMessage({ from: 'ivy', to: ['van'], subject: 'S', body: 'Reply please', expectsReply: true });
+		assert.ok((await adapter.listInbox('van')).some((m) => m.id === sent.id), 'delivered to the inbox');
+		assert.ok((await adapter.listSent('ivy')).some((m) => m.id === sent.id), 'in the sender\'s sent');
 	})));
 
 function child(teamDir, tag, count) {

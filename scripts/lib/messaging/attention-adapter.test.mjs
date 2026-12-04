@@ -345,6 +345,15 @@ test('a closed decide still lists a tag of a member who was not asked to reply',
 		assert.deepEqual(brief(await adapter.attention('nate')), ['mention:Decide:']);
 	}));
 
+test('a closed decide lists a tag of a To recipient as a mention, not a reply', () =>
+	withAdapter(async (adapter) => {
+		const ask = await send(adapter, { to: ['van', 'nate'], subject: 'Decide', ask: 'decide', body: 'Which one? @van' });
+		await tick();
+		await adapter.sendMessage({ from: 'nate', to: ['ivy'], replyTo: ask.id, subject: 'Re', body: 'A' });
+		assert.ok((await adapter._readRawMessage(ask.id)).resolvedBy);
+		assert.deepEqual(brief(await adapter.attention('van')), ['mention:Decide:']);
+	}));
+
 test('a card held while the member is away is not in their question list or waiting count until released', () =>
 	withAdapter(async (adapter) => {
 		await adapter.setAway('van', true);
