@@ -772,6 +772,33 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		return mayActFor(req, member);
 	}
 
+	/**
+	 * Changes that decide who may do what (PollenSense, member-route guards; inbox rework PR known limit 7): create or
+	 * delete a member, change a member's roles, type or e-mail (roles carry `admin`; the e-mail is what a sign-in
+	 * resolves to). With a locked identity only a member whose roles include `admin`; unlocked keeps the old behaviour.
+	 */
+	async function isAdmin(req: IncomingMessage): Promise<boolean> {
+		const me = await resolveIdentity(req);
+		if (!me.locked) return true;
+		if (!me.name) return false;
+		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+		const self = (manifest.members ?? []).find((m: any) => m.name === me.name);
+		return Array.isArray(self?.roles) && self.roles.includes('admin');
+	}
+
+	/** Does a profile patch change roles, type or e-mail of the member's current entry? The editor sends them every time. */
+	async function profilePatchTouchesAccess(name: string, patch: any): Promise<boolean> {
+		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+		const entry = (manifest.members ?? []).find((m: any) => m.name === name) ?? {};
+		if (patch?.roles !== undefined && JSON.stringify(patch.roles) !== JSON.stringify(entry.roles ?? [])) return true;
+		if (patch?.type !== undefined && patch.type !== (entry.type ?? 'ai')) return true;
+		if (patch?.email !== undefined) {
+			const next = patch.email === null || patch.email === '' ? undefined : String(patch.email).trim().toLowerCase();
+			if (next !== entry.email) return true;
+		}
+		return false;
+	}
+
 	async function hasTickets(): Promise<boolean> {
 		if (ticketsAvailable !== null) return ticketsAvailable;
 		ticketsAvailable = ticketsDir ? await dirExists(ticketsDir) : false;
@@ -1304,6 +1331,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					}
 
 					if (path === '/api/members' && method === 'POST') {
+						if (!(await isAdmin(req))) return json(res, { error: 'Only an admin may do this.' }, 403);
 						const body = JSON.parse(await readBody(req));
 						return json(res, await createMember(body), 201);
 					}
@@ -1693,13 +1721,16 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						return json(res, await getMemberDetail(decodeURIComponent(match[1])));
 					}
 					if (match && method === 'DELETE') {
+						if (!(await isAdmin(req))) return json(res, { error: 'Only an admin may do this.' }, 403);
 						return json(res, await deleteMember(decodeURIComponent(match[1])));
 					}
 
 					match = path.match(/^\/api\/members\/([^/]+)\/profile$/);
 					if (match && method === 'PATCH') {
 						const name = decodeURIComponent(match[1]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						const body = JSON.parse(await readBody(req));
+						if ((await profilePatchTouchesAccess(name, body)) && !(await isAdmin(req))) return json(res, { error: 'Only an admin may do this.' }, 403);
 						return json(res, await updateMemberProfile(name, body));
 					}
 
@@ -1853,6 +1884,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					match = path.match(/^\/api\/members\/([^/]+)\/state$/);
 					if (match && method === 'PUT') {
 						const name = decodeURIComponent(match[1]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						const { state } = JSON.parse(await readBody(req));
 						await writeFile(join(teamDir, 'members', name, 'state.md'), state, 'utf-8');
 						return json(res, { ok: true });
@@ -1866,6 +1898,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 							return json(res, { events });
 						}
 						if (method === 'POST') {
+							if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 							const input = JSON.parse(await readBody(req));
 							const { id } = await scheduleAdapter.addEvent(name, input);
 							return json(res, { id }, 201);
@@ -1876,6 +1909,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match) {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if ((method === 'PATCH' || method === 'DELETE') && !(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						if (method === 'PATCH') {
 							const patch = JSON.parse(await readBody(req));
 							await scheduleAdapter.updateEvent(name, id, patch);
