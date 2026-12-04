@@ -335,6 +335,16 @@ test('a closed decide is not listed and cannot be skipped by the recipient who d
 		await assert.rejects(adapter.skipAsk('van', ask.id), (err) => err.status === 404);
 	}));
 
+test('a closed decide still lists a tag of a member who was not asked to reply', () =>
+	withAdapter(async (adapter) => {
+		const ask = await send(adapter, { to: ['van'], subject: 'Decide', ask: 'decide', body: 'Which one? cc @nate' });
+		await tick();
+		await adapter.sendMessage({ from: 'van', to: ['ivy'], replyTo: ask.id, subject: 'Re', body: 'A' });
+		assert.ok((await adapter._readRawMessage(ask.id)).resolvedBy);
+		assert.deepEqual(brief(await adapter.attention('van')), []);
+		assert.deepEqual(brief(await adapter.attention('nate')), ['mention:Decide:']);
+	}));
+
 test('a card held while the member is away is not in their question list or waiting count until released', () =>
 	withAdapter(async (adapter) => {
 		await adapter.setAway('van', true);

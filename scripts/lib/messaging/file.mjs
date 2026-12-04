@@ -1336,7 +1336,8 @@ export class FileMessagingAdapter {
 		const held = new Set(Object.keys(state.held));
 		return attentionRows(member, {
 			waiting: waiting.filter((w) => !held.has(w.askId)),
-			messages: messages.filter((m) => !held.has(m.id) && !m.resolvedBy), // closed by another recipient's reply
+			// A decide closed by a recipient's reply no longer asks anyone to reply; a tag of this member is its own ask.
+			messages: messages.filter((m) => !held.has(m.id) && !(m.resolvedBy && !m.mentions?.includes(member))),
 			withCards,
 			replied,
 			skipped,

@@ -16,6 +16,17 @@ import { withLockSync } from './sync-lock.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 
+/** Run `fn(pid)` with the pid of a live child process (a holder that is alive but not this process). */
+async function withLiveChild(fn) {
+	const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+	await new Promise((r) => child.once('spawn', r));
+	try {
+		return await fn(child.pid);
+	} finally {
+		child.kill();
+	}
+}
+
 async function tempDir(fn) {
 	const dir = await mkdtemp(join(tmpdir(), 'teamos-state-lock-'));
 	try {
@@ -26,8 +37,8 @@ async function tempDir(fn) {
 }
 
 test('a live lock makes a writer wait and then give up with ELOCKED; the step never runs', () =>
-	tempDir(async (dir) => {
-		writeFileSync(join(dir, 'x.lock'), JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now() }));
+	tempDir((dir) => withLiveChild(async (pid) => {
+		writeFileSync(join(dir, 'x.lock'), JSON.stringify({ pid, host: hostname(), at: Date.now() }));
 		let ran = false;
 		const started = Date.now();
 		assert.throws(
@@ -37,16 +48,25 @@ test('a live lock makes a writer wait and then give up with ELOCKED; the step ne
 		assert.equal(ran, false);
 		assert.ok(Date.now() - started >= 55, 'it waited before giving up');
 		assert.ok(existsSync(join(dir, 'x.lock')), 'a live lock is not removed');
-	}));
+	})));
 
-test('an old lock whose holder on this host is alive is never taken over (CodeRabbit #29): ELOCKED, lock kept', () =>
-	tempDir(async (dir) => {
-		writeFileSync(join(dir, 'slow.lock'), JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now() - 60_000 }));
+test('a lock past staleMs whose holder on this host is alive is not taken over (CodeRabbit #29): ELOCKED, lock kept', () =>
+	tempDir((dir) => withLiveChild(async (pid) => {
+		writeFileSync(join(dir, 'slow.lock'), JSON.stringify({ pid, host: hostname(), at: Date.now() - 1_000 }));
 		let ran = false;
-		assert.throws(() => withLockSync(dir, 'slow', () => (ran = true), { waitMs: 60, staleMs: 10 }), (err) => err.code === 'ELOCKED');
+		assert.throws(() => withLockSync(dir, 'slow', () => (ran = true), { waitMs: 60, staleMs: 10, liveStaleMs: 30_000 }), (err) => err.code === 'ELOCKED');
 		assert.equal(ran, false);
 		assert.ok(existsSync(join(dir, 'slow.lock')));
-	}));
+	})));
+
+test('a live pid older than liveStaleMs is taken to be reused and taken over; so is a lock naming this process', () =>
+	tempDir((dir) => withLiveChild(async (pid) => {
+		writeFileSync(join(dir, 'reused.lock'), JSON.stringify({ pid, host: hostname(), at: Date.now() - 60_000 }));
+		assert.equal(withLockSync(dir, 'reused', () => 'ran', { waitMs: 50, liveStaleMs: 30_000 }), 'ran');
+		// The lock lives only inside one synchronous call, so one naming this process is a leftover from a pid reuse.
+		writeFileSync(join(dir, 'self.lock'), JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now() }));
+		assert.equal(withLockSync(dir, 'self', () => 'ran', { waitMs: 50 }), 'ran');
+	})));
 
 test('a stale lock (old on another host, or its process gone) is taken over; the lock is removed after the step, also when it throws', () =>
 	tempDir(async (dir) => {
@@ -74,13 +94,13 @@ test('the step runs while the lock file exists and holds this process', () =>
 	}));
 
 test('the adapter takes the per-member lock under team/.logs/locks for inbox-state changes', () =>
-	tempDir(async (dir) => {
+	tempDir((dir) => withLiveChild(async (pid) => {
 		await writeFile(join(dir, 'members.json'), JSON.stringify({ members: [{ name: 'van', type: 'human' }, { name: 'ivy', type: 'ai' }] }));
 		const adapter = new FileMessagingAdapter(dir);
 		adapter._stateLockOptions = { waitMs: 60, staleMs: 10_000 };
 		mkdirSync(join(dir, '.logs', 'locks'), { recursive: true });
 		const lock = join(dir, '.logs', 'locks', 'inbox-state-van.lock');
-		writeFileSync(lock, JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now() }));
+		writeFileSync(lock, JSON.stringify({ pid, host: hostname(), at: Date.now() }));
 		await assert.rejects(adapter.setAway('van', true), (err) => err.code === 'ELOCKED');
 		assert.equal(readInboxState(inboxStatePath(dir, 'van')).away, null, 'nothing written while another process holds the lock');
 		const { rmSync } = await import('node:fs');
@@ -89,7 +109,7 @@ test('the adapter takes the per-member lock under team/.logs/locks for inbox-sta
 		assert.ok(readInboxState(inboxStatePath(dir, 'van')).away, 'written once the lock is free');
 		assert.equal(existsSync(lock), false, 'the adapter released its lock');
 		assert.equal(existsSync(join(dir, 'members', 'van', 'inbox-state.json.lock')), false, 'no lock file in the synced folder');
-	}));
+	})));
 
 function child(teamDir, tag, count) {
 	const script = `
