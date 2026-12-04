@@ -25,8 +25,11 @@ after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 type Handler = (req: unknown, res: unknown, next: () => void) => Promise<void>;
 
+// van and ivy have the live format (`roles:` as a YAML block list, the way every live profile.md is written); kris and
+// nate the inline form.
 function profileMd(m: (typeof MEMBERS)[number]) {
-	return `---\nname: ${m.name}\ntitle: T\ndescription: D\ntype: ${m.type}\nactive: true\nroles: [${m.roles.join(', ')}]\n---\n\nBody\n`;
+	const roles = m.name === 'van' || m.name === 'ivy' ? `roles:\n${m.roles.map((r) => `  - ${r}`).join('\n')}` : `roles: [${m.roles.join(', ')}]`;
+	return `---\nname: ${m.name}\ntitle: T\ndescription: D\ntype: ${m.type}\nactive: true\n${roles}\n---\n\nBody\n`;
 }
 
 async function setup(locked = true) {
@@ -162,4 +165,49 @@ test('unlocked (localhost dev): all of these work without a signed-in member, as
 	assert.equal(await call(handler, '/api/members/ivy', null, '', 'DELETE'), 200);
 	assert.deepEqual(calls, ['add van']);
 	assert.equal(roster().length, 3);
+});
+
+async function getJson(handler: Handler, url: string, as: string): Promise<any> {
+	let text = '';
+	const headers: Record<string, string> = { host: 'dash:5173', [HEADER]: `${as}@example.test` };
+	const req = { url, method: 'GET', headers, on() { return req; } };
+	const res = { writeHead() {}, end: (t: string) => { text = t ?? ''; }, setHeader() {} };
+	await handler(req, res, () => {});
+	return JSON.parse(text);
+}
+
+test('profile editor round trip on a block-list profile: roles read as a list, a non-admin save passes, nothing is lost', async () => {
+	const { handler, teamDir, roster } = await setup();
+	const detail = await getJson(handler, '/api/members/van', 'van');
+	assert.deepEqual(detail.profile.meta.roles, ['developer'], 'block list read as a list');
+	const m = detail.profile.meta;
+	// What MemberDetail.svelte saveProfile sends.
+	const save = JSON.stringify({ title: 'New', type: m.type, active: m.active !== false, roles: m.roles, description: m.description, body: detail.profile.body });
+	assert.equal(await call(handler, '/api/members/van/profile', 'van', save, 'PATCH'), 200);
+	const md = readFileSync(join(teamDir, 'members/van/profile.md'), 'utf-8');
+	assert.match(md, /^roles: \[developer\]$/m);
+	assert.doesNotMatch(md, /^\s+- /m, 'the old block-list lines are gone');
+	assert.deepEqual(roster().find((x) => x.name === 'van').roles, ['developer'], 'members.json roles kept');
+	assert.deepEqual((await getJson(handler, '/api/members/van', 'van')).profile.meta.roles, ['developer']);
+});
+
+test('profile: roles in another order are no change; a line break in a field is refused (400) and writes nothing', async () => {
+	const { handler, teamDir } = await setup();
+	assert.equal(await call(handler, '/api/members/nate/profile', 'nate', JSON.stringify({ roles: ['admin', 'architect'] }), 'PATCH'), 200);
+	const before = readFileSync(join(teamDir, 'members/ivy/profile.md'), 'utf-8');
+	for (const p of [{ title: 'x\nmodel: other' }, { description: 'x\r\neffort: high' }, { roles: ['design\nadmin'] }]) {
+		assert.equal(await call(handler, '/api/members/ivy/profile', 'kris', JSON.stringify(p), 'PATCH'), 400, JSON.stringify(p));
+	}
+	assert.equal(await call(handler, '/api/members/ivy/profile', 'kris', JSON.stringify({ roles: 'admin' }), 'PATCH'), 400);
+	assert.equal(readFileSync(join(teamDir, 'members/ivy/profile.md'), 'utf-8'), before);
+	assert.equal(await call(handler, '/api/members/ivy/profile', 'kris', JSON.stringify({ title: 'Cost $& more' }), 'PATCH'), 200);
+	assert.match(readFileSync(join(teamDir, 'members/ivy/profile.md'), 'utf-8'), /^title: Cost \$& more$/m);
+});
+
+test('profile: an e-mail stored with capitals in members.json is no change when sent back lower-case', async () => {
+	const { handler, teamDir } = await setup();
+	const manifest = JSON.parse(readFileSync(join(teamDir, 'members.json'), 'utf-8'));
+	manifest.members.find((x: any) => x.name === 'van').email = 'Van@Example.test';
+	writeFileSync(join(teamDir, 'members.json'), JSON.stringify(manifest));
+	assert.equal(await call(handler, '/api/members/van/profile', 'van', JSON.stringify({ email: 'van@example.test' }), 'PATCH'), 200);
 });

@@ -488,7 +488,18 @@ function parseFrontmatter(content: string): { meta: Record<string, unknown>; bod
 	const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
 	if (!match) return { meta: {}, body: content };
 	const meta: Record<string, unknown> = {};
-	for (const line of match[1].split('\n')) {
+	const lines = match[1].split(/\r?\n/);
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		// A top-level key with an empty value followed by `  - x` lines is a YAML block list (PollenSense: the
+		// profiles write `roles:` this way; reading it as '' made the profile editor save `roles: []`).
+		const block = line.match(/^([^\s:][^:]*):\s*$/);
+		if (block && /^\s+-\s/.test(lines[i + 1] ?? '')) {
+			const items: string[] = [];
+			while (/^\s+-\s/.test(lines[i + 1] ?? '')) items.push(lines[++i].replace(/^\s+-\s+/, '').trim().replace(/^["']|["']$/g, ''));
+			meta[block[1].trim()] = items;
+			continue;
+		}
 		const idx = line.indexOf(':');
 		if (idx === -1) continue;
 		const key = line.slice(0, idx).trim();
@@ -587,9 +598,11 @@ function updateFrontmatterFields(content: string, patch: ProfileFields & { body?
 	const body = patch.body !== undefined ? patch.body : match[2];
 
 	const setField = (key: string, value: string) => {
-		const re = new RegExp(`^(${key}):.*$`, 'm');
+		// The key line plus any `  - x` block-list lines under it (PollenSense: else the old list stays behind the new
+		// inline one). A function replacer, so `$&` in a value is written as typed.
+		const re = new RegExp(`^(${key}):.*(?:\\r?\\n[ \\t]+-.*)*$`, 'm');
 		if (re.test(fm)) {
-			fm = fm.replace(re, `${key}: ${value}`);
+			fm = fm.replace(re, () => `${key}: ${value}`);
 		} else {
 			fm = `${fm}\n${key}: ${value}`;
 		}
@@ -790,11 +803,13 @@ export function teamosApi(opts: ApiOptions): Plugin {
 	async function profilePatchTouchesAccess(name: string, patch: any): Promise<boolean> {
 		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
 		const entry = (manifest.members ?? []).find((m: any) => m.name === name) ?? {};
-		if (patch?.roles !== undefined && JSON.stringify(patch.roles) !== JSON.stringify(entry.roles ?? [])) return true;
+		const sorted = (r: unknown) => JSON.stringify(Array.isArray(r) ? r.map(String).sort() : r);
+		if (patch?.roles !== undefined && sorted(patch.roles) !== sorted(entry.roles ?? [])) return true;
 		if (patch?.type !== undefined && patch.type !== (entry.type ?? 'ai')) return true;
 		if (patch?.email !== undefined) {
 			const next = patch.email === null || patch.email === '' ? undefined : String(patch.email).trim().toLowerCase();
-			if (next !== entry.email) return true;
+			const now = typeof entry.email === 'string' ? entry.email.trim().toLowerCase() : undefined;
+			if (next !== now) return true;
 		}
 		return false;
 	}
@@ -1730,6 +1745,10 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const name = decodeURIComponent(match[1]);
 						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						const body = JSON.parse(await readBody(req));
+						// One-line fields stay one line: a line break would add a frontmatter key (model, effort, roles).
+						const oneLine = [body?.title, body?.description, body?.type, body?.email, ...(Array.isArray(body?.roles) ? body.roles : [])];
+						if (oneLine.some((v) => typeof v === 'string' && /[\r\n]/.test(v))) return json(res, { error: 'Line breaks are not allowed in profile fields.' }, 400);
+						if (body?.roles !== undefined && !(Array.isArray(body.roles) && body.roles.every((r: unknown) => typeof r === 'string'))) return json(res, { error: 'roles must be a list of names.' }, 400);
 						if ((await profilePatchTouchesAccess(name, body)) && !(await isAdmin(req))) return json(res, { error: 'Only an admin may do this.' }, 403);
 						return json(res, await updateMemberProfile(name, body));
 					}
