@@ -25,33 +25,30 @@ export interface EffortArgs {
  * A new thread (no `replyTo`) with a human in `to`/`cc` must carry one; a
  * reply needs none. Messages from before this rule have none and read as
  * untagged.
- *   - `decide` — exactly one standalone question, with `default` and
- *     `defaultBy`. Silence means the default goes ahead.
- *   - `fyi` — nothing needed. Filed to the human's archives and their FYI
- *     digest, never their inbox.
+ *   - `decide` — something is needed from them (question cards,
+ *     `expectsReply: true` or `ask: "decide"`). It waits for an answer:
+ *     nothing goes ahead on silence (PollenSense).
+ *   - `fyi` — nothing needed. Delivered to the inbox's FYI section.
  */
 export type Ask = 'decide' | 'fyi';
 
-/** Ask fields a sender may set on `send_message` (and, minus `resolves`, `supersede_message`). */
+/** Ask fields a sender may set on `send_message` and `supersede_message`. */
 export interface AskArgs {
 	ask?: Ask;
-	/** decide only, required: one line saying what happens if there is no answer. */
+	/** decide only, optional: one line saying what would happen on no answer. Stored as context, never acted on. */
 	default?: string;
-	/** decide only, required: ISO date after which the default goes ahead. A bare date runs to the end of that day, UTC. */
+	/** decide only, optional: an ISO date (a bare date runs to the end of that day, UTC). Stored as context, never acted on. */
 	defaultBy?: string;
-	/**
-	 * Id of a decide YOU sent whose `defaultBy` has passed unanswered: this
-	 * message reports the default was applied and closes it. Threads under the
-	 * question; filed to the human's archives.
-	 */
-	resolves?: string;
 }
 
 /** Ask state on a stored message. `resolvedBy` / `resolvedAt` / `resolution` are written by the adapter. */
 export interface AskState extends AskArgs {
-	/** decide: the message that closed it — the human's reply, or the sender's `resolves`. */
+	/** Legacy mail only: the decide a sender closed by applying its default. Sending `resolves` is refused (PollenSense). */
+	resolves?: string;
+	/** decide: the message that closed it, the human's reply (or, on legacy mail, the sender's `resolves`). */
 	resolvedBy?: string;
 	resolvedAt?: string;
+	/** `answered` for a reply; `default-applied` appears only on legacy mail. */
 	resolution?: 'answered' | 'default-applied';
 }
 
@@ -131,7 +128,7 @@ export interface SendMessageArgs extends EffortArgs, AskArgs {
  *     out of their inbox (typically archived); they receive the new message
  *     normally and can re-read.
  */
-export interface SupersedeMessageArgs extends EffortArgs, Omit<AskArgs, 'resolves'> {
+export interface SupersedeMessageArgs extends EffortArgs, AskArgs {
 	supersedes: string[];
 	to: string[];
 	body: string;

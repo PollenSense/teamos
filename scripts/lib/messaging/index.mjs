@@ -12,11 +12,11 @@
  * @property {string[]} [supersedes] — ids of prior messages this one consolidates / replaces
  * @property {string} [supersededBy] — id of a later message that consolidates / replaces this one
  * @property {'decide'|'fyi'} [ask] — what a message to a human wants; absent on replies and legacy mail
- * @property {string} [default] — decide: what happens if there is no answer
- * @property {string} [defaultBy] — decide: ISO date after which the default goes ahead
- * @property {string} [resolves] — id of the decide this message closes (default applied)
+ * @property {string} [default] — decide, optional: what would happen on no answer; stored, never acted on (PollenSense)
+ * @property {string} [defaultBy] — decide, optional: ISO date; stored, never acted on (PollenSense)
+ * @property {string} [resolves] — legacy mail only: id of the decide it closed (sending one is refused here)
  * @property {string} [resolvedBy] — decide: id of the message that closed it (written by the adapter)
- * @property {'answered'|'default-applied'} [resolution] — decide: how it closed
+ * @property {'answered'|'default-applied'} [resolution] — decide: how it closed ('default-applied' only on legacy mail)
  */
 
 /**
@@ -24,14 +24,13 @@
  * @property {'decide'|'fyi'} [ask]
  * @property {string} [default]
  * @property {string} [defaultBy]
- * @property {string} [resolves]
  */
 
 /**
  * @typedef {Object} MessagingAdapter
  * @property {(member: string) => Promise<boolean>} hasMessages
  * @property {(args: { from: string, to: string[], cc?: string[], subject?: string, body: string, replyTo?: string, projectCode?: string, attachments?: { path: string, name?: string, ref?: string }[], questions?: Object[], answers?: Object[] } & AskFields) => Promise<{ id: string, sentAt: string, questionsAppended?: boolean }>} sendMessage
- * @property {(args: { from: string, supersedes: string[], to: string[], cc?: string[], subject?: string, body: string, replyTo?: string, projectCode?: string, attachments?: { path: string, name?: string, ref?: string }[], questions?: Object[] } & Omit<AskFields, 'resolves'>) => Promise<{ id: string, sentAt: string, supersededIds: string[], unreadRemoved: number, alreadyDelivered: number }>} supersedeMessage
+ * @property {(args: { from: string, supersedes: string[], to: string[], cc?: string[], subject?: string, body: string, replyTo?: string, projectCode?: string, attachments?: { path: string, name?: string, ref?: string }[], questions?: Object[] } & AskFields) => Promise<{ id: string, sentAt: string, supersededIds: string[], unreadRemoved: number, alreadyDelivered: number }>} supersedeMessage
  * @property {(id: string, opts?: { inlineParent?: boolean, withPaths?: boolean, withState?: boolean }) => Promise<Object>} readMessage — `withPaths` adds `attachmentPaths` (absolute image paths) for agents, `withState` adds `questionState` for a message that asks questions
  * @property {(member: string) => Promise<{ waitingOnMe: Object[], asked: Object[] }>} [listQuestions] — optional: what the member owes and is waiting for
  * @property {(member: string) => Promise<MessageSummary[]>} listInbox

@@ -12,11 +12,11 @@ import { join } from 'node:path';
  * for a step that takes about a millisecond.
  *
  * `dir` must be local to the machine (`team/.logs/locks/`), never in the synced folder. A lock is stale, and taken
- * over, when it is older than `staleMs` or its process is gone (same host only); one with no readable content is
- * judged by the file's age. `waitMs` is longer than `staleMs`, so a lock left by a crashed holder is always taken
+ * over, when its process is gone (same host) or, for a holder on another host, when it is older than `staleMs`; a live
+ * holder on this host is never taken over. One with no readable content is judged by the file's age. `waitMs` is longer than `staleMs`, so a lock left by a crashed holder is always taken
  * over before a waiter gives up. Giving up throws an error with `code: 'ELOCKED'`.
  * Known small window, as in board/lock.mjs: two waiters that judge the same lock stale in the same instant can both
- * take over. It needs a holder that crashed or stalled for `staleMs` first.
+ * take over. It needs a holder that died (or, on another host, stalled for `staleMs`) first.
  */
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
@@ -49,7 +49,10 @@ function isStale(path, text, staleMs) {
 		// no usable content
 	}
 	if (info && typeof info.at === 'number') {
-		return Date.now() - info.at > staleMs || (info.host === hostname() && Number.isInteger(info.pid) && !alive(info.pid));
+		// A holder on this host that is still alive keeps its lock however long it takes (a waiter gives up with
+		// ELOCKED instead); age alone decides only for a holder we cannot check (another host, no pid).
+		if (info.host === hostname() && Number.isInteger(info.pid)) return !alive(info.pid);
+		return Date.now() - info.at > staleMs;
 	}
 	try {
 		return Date.now() - statSync(path).mtimeMs > staleMs;

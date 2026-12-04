@@ -694,7 +694,9 @@ export class FileMessagingAdapter {
 
 	/**
 	 * After a send: an explicit `resolves` closes its target; a human's reply
-	 * closes the nearest open decide up its thread that was put to them.
+	 * closes the nearest open decide up its thread that was put to them. PollenSense: a
+	 * message with only `expectsReply: true` is not closed here; it clears per recipient
+	 * when that person replies (attention.mjs), so one person's reply never answers for another.
 	 */
 	async _applyResolution(msg, humans) {
 		if (msg.skipOf) return; // PollenSense: a Skip says "not mine"; it answers nothing
@@ -1025,13 +1027,24 @@ export class FileMessagingAdapter {
 		const lists = await this._questions.lists(member, { isHuman: await this._isHuman() });
 		// PollenSense: a card question the member skipped is not theirs (an agent's Skip is no dismissal, so it stays
 		// open for the others; it leaves this member's list only).
-		const skipped = readInboxState(this._statePath(member)).skipped;
-		return { ...lists, waitingOnMe: lists.waitingOnMe.filter((w) => !(askKey(w.askId, w.q) in skipped)) };
+		// A card held while the member is away is not theirs yet either (it arrives on release).
+		const { skipped, held } = readInboxState(this._statePath(member));
+		return { ...lists, waitingOnMe: lists.waitingOnMe.filter((w) => !(askKey(w.askId, w.q) in skipped) && !(w.askId in held)) };
 	}
 
 	/** How many open questions wait on each member, from one pass over the store: `{ [name]: n }`. */
 	async waitingCounts() {
-		return waitingCounts([...(await this.questionStates()).values()]);
+		const states = [...(await this.questionStates()).values()];
+		const counts = waitingCounts(states);
+		// PollenSense: as in listQuestions, a member's skipped and held asks do not count for them.
+		for (const name of Object.keys(counts)) {
+			const { skipped, held } = readInboxState(this._statePath(name));
+			if (!Object.keys(skipped).length && !Object.keys(held).length) continue;
+			const n = waitingOn(name, states).filter((w) => !(askKey(w.askId, w.q) in skipped) && !(w.askId in held)).length;
+			if (n > 0) counts[name] = n;
+			else delete counts[name];
+		}
+		return counts;
 	}
 
 	/** The folded state of every ask in the store: Map from the asking message's id to `foldAsk`'s result. */
@@ -1323,7 +1336,7 @@ export class FileMessagingAdapter {
 		const held = new Set(Object.keys(state.held));
 		return attentionRows(member, {
 			waiting: waiting.filter((w) => !held.has(w.askId)),
-			messages: messages.filter((m) => !held.has(m.id)),
+			messages: messages.filter((m) => !held.has(m.id) && !m.resolvedBy), // closed by another recipient's reply
 			withCards,
 			replied,
 			skipped,
@@ -1343,25 +1356,41 @@ export class FileMessagingAdapter {
 		const key = askKey(askId, q);
 		if (key in readInboxState(this._statePath(member)).skipped) return { skipped: false };
 		const row = (await this.attention(member)).find((r) => r.askId === askId && (r.q ?? null) === (q ?? null));
-		if (!row) throw Object.assign(new Error(`skipAsk: ${key} is not an open ask for ${member}`), { status: 404 });
+		if (!row) {
+			// A skip of the same ask that won the race hides the row: that is a repeat, not an unknown ask.
+			if (key in readInboxState(this._statePath(member)).skipped) return { skipped: false };
+			throw Object.assign(new Error(`skipAsk: ${key} is not an open ask for ${member}`), { status: 404 });
+		}
 		const dismiss = row.kind === 'card' && (await this.humanMembers()).has(member);
-		const sent = await this.sendMessage({
-			from: member,
-			to: [row.from],
-			replyTo: askId,
-			fyi: true,
-			[SKIP_OF]: askId,
-			// The ask's text goes in a quote line: a tag in it is shown, not re-sent (an fyi that tags is refused).
-			body: `${member} passed on this (not theirs to answer):
-
-> ${row.text}`,
-			...(dismiss ? { answers: [{ ask: askId, q, dismissed: true }] } : {}),
-		});
-		this._updateState(member, (state) => {
+		// Reserve the skip under the lock before sending, so two skips of one ask send one FYI; undone if the send fails.
+		const at = new Date().toISOString();
+		const reserved = this._updateState(member, (state) => {
 			if (key in state.skipped) return false;
-			state.skipped[key] = new Date().toISOString();
+			state.skipped[key] = at;
 			return true;
 		});
+		if (!reserved) return { skipped: false };
+		// Every line of the ask's text is quoted: a tag in it is shown, not re-sent (an fyi that tags is refused).
+		const quoted = String(row.text ?? '').split('\n').map((line) => `> ${line}`).join('\n');
+		let sent;
+		try {
+			sent = await this.sendMessage({
+				from: member,
+				to: [row.from],
+				replyTo: askId,
+				fyi: true,
+				[SKIP_OF]: askId,
+				body: `${member} passed on this (not theirs to answer):\n\n${quoted}`,
+				...(dismiss ? { answers: [{ ask: askId, q, dismissed: true }] } : {}),
+			});
+		} catch (err) {
+			this._updateState(member, (state) => {
+				if (state.skipped[key] !== at) return false;
+				delete state.skipped[key];
+				return true;
+			});
+			throw err;
+		}
 		return { skipped: true, messageId: sent.id };
 	}
 

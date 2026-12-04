@@ -197,7 +197,7 @@ interface MessagingAdapter {
 	/** Skip ("not me") one ask on a member's list; `q` for a card question (PollenSense; the file adapter has it). */
 	skipAsk?(member: string, askId: string, q?: string): Promise<{ skipped: boolean; messageId?: string }>;
 	awayState?(member: string): Promise<{ away: { since: string } | null; held: number }>;
-	setAway?(member: string, on: boolean): Promise<{ away: { since: string } | null; released: string[]; summaryId?: string }>;
+	setAway?(member: string, on: boolean): Promise<{ away: { since: string } | null; released: string[]; summaryId?: string; kept?: string[] }>;
 	/** Inbox sections and pins (the file adapter has them; without them every inbox message is FYI). */
 	inboxSections?(
 		member: string,
