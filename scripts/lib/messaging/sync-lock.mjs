@@ -12,9 +12,11 @@ import { join } from 'node:path';
  * for a step that takes about a millisecond.
  *
  * `dir` must be local to the machine (`team/.logs/locks/`), never in the synced folder. A lock is stale, and taken
- * over, when its process is gone (same host) or, for a holder on another host, when it is older than `staleMs`; a live
- * holder on this host is never taken over. One with no readable content is judged by the file's age. `waitMs` is longer than `staleMs`, so a lock left by a crashed holder is always taken
- * over before a waiter gives up. Giving up throws an error with `code: 'ELOCKED'`.
+ * over: on this host when its process is gone, names this process (a leftover after a restart) or is older than
+ * `liveStaleMs` (a live pid that old is taken to be reused); on another host when it is older than `staleMs`. One with
+ * no readable content is judged by the file's age (`staleMs`). `waitMs` is longer than `staleMs`, so a lock left by a
+ * crashed holder is taken over before a waiter gives up, except one whose pid was reused by a live process: that one
+ * goes after `liveStaleMs`. Giving up throws an error with `code: 'ELOCKED'`.
  * Known small window, as in board/lock.mjs: two waiters that judge the same lock stale in the same instant can both
  * take over. It needs a holder that died (or, on another host, stalled for `staleMs`) first.
  */
@@ -41,7 +43,7 @@ function readText(path) {
 	}
 }
 
-function isStale(path, text, staleMs) {
+function isStale(path, text, staleMs, liveStaleMs) {
 	let info = null;
 	try {
 		info = JSON.parse(text);
@@ -49,10 +51,15 @@ function isStale(path, text, staleMs) {
 		// no usable content
 	}
 	if (info && typeof info.at === 'number') {
-		// A holder on this host that is still alive keeps its lock however long it takes (a waiter gives up with
-		// ELOCKED instead); age alone decides only for a holder we cannot check (another host, no pid).
-		if (info.host === hostname() && Number.isInteger(info.pid)) return !alive(info.pid);
-		return Date.now() - info.at > staleMs;
+		const age = Date.now() - info.at;
+		if (info.host === hostname() && Number.isInteger(info.pid)) {
+			// The lock is taken and released inside one synchronous call, so a lock naming this process is a leftover
+			// (a restart that reused the pid). A dead holder's lock is free. A live one is kept past `staleMs`, so a
+			// slow holder is not overrun, but not for ever: after `liveStaleMs` its pid is taken to be a reused one.
+			if (info.pid === process.pid || !alive(info.pid)) return true;
+			return age > liveStaleMs;
+		}
+		return age > staleMs;
 	}
 	try {
 		return Date.now() - statSync(path).mtimeMs > staleMs;
@@ -62,7 +69,7 @@ function isStale(path, text, staleMs) {
 	}
 }
 
-export function withLockSync(dir, name, fn, { staleMs = 2_000, waitMs = 5_000, pollMs = 5 } = {}) {
+export function withLockSync(dir, name, fn, { staleMs = 2_000, liveStaleMs = 30_000, waitMs = 5_000, pollMs = 5 } = {}) {
 	mkdirSync(dir, { recursive: true });
 	const path = join(dir, `${name}.lock`);
 	const deadline = Date.now() + waitMs;
@@ -92,7 +99,7 @@ export function withLockSync(dir, name, fn, { staleMs = 2_000, waitMs = 5_000, p
 		}
 		const text = readText(path);
 		let retryNow = text === null; // released between our attempt and our look
-		if (text !== null && isStale(path, text, staleMs) && readText(path) === text) {
+		if (text !== null && isStale(path, text, staleMs, liveStaleMs) && readText(path) === text) {
 			try {
 				unlinkSync(path);
 			} catch (err) {
