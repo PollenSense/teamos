@@ -313,3 +313,107 @@ test('inboxSections: a skipped reply-wanted message or tag leaves Needs you, the
 		const { needs } = await adapter.inboxSections('van');
 		assert.deepEqual(Object.keys(needs), [first.id]);
 	}));
+
+// CodeRabbit review of PR #29 (2026-12-04).
+
+test('a card-less expectsReply ask clears per person: one recipient\'s reply does not close it for another', () =>
+	withAdapter(async (adapter) => {
+		const ask = await send(adapter, { to: ['van', 'nate'], subject: 'Reply please', expectsReply: true });
+		await tick();
+		await adapter.sendMessage({ from: 'nate', to: ['ivy'], replyTo: ask.id, subject: 'Re', body: 'done' });
+		assert.equal((await adapter._readRawMessage(ask.id)).resolvedBy, undefined);
+		assert.deepEqual(brief(await adapter.attention('nate')), []);
+		assert.deepEqual(brief(await adapter.attention('van')), ['reply:Reply please:']);
+	}));
+
+test('a closed decide is not listed and cannot be skipped by the recipient who did not reply', () =>
+	withAdapter(async (adapter) => {
+		const ask = await send(adapter, { to: ['van', 'nate'], subject: 'Decide', ask: 'decide', body: 'Which one?' });
+		await tick();
+		await adapter.sendMessage({ from: 'nate', to: ['ivy'], replyTo: ask.id, subject: 'Re', body: 'A' });
+		assert.deepEqual(brief(await adapter.attention('van')), []);
+		await assert.rejects(adapter.skipAsk('van', ask.id), (err) => err.status === 404);
+	}));
+
+test('a card held while the member is away is not in their question list or waiting count until released', () =>
+	withAdapter(async (adapter) => {
+		await adapter.setAway('van', true);
+		const ask = await cardAsk(adapter, { to: ['van', 'nate'] });
+		assert.deepEqual((await adapter.listQuestions('van')).waitingOnMe, []);
+		assert.equal((await adapter.listQuestions('nate')).waitingOnMe.length, 2);
+		const held = await adapter.waitingCounts();
+		assert.equal(held.van, undefined);
+		assert.equal(held.nate, 2);
+		await adapter.setAway('van', false);
+		assert.deepEqual((await adapter.listQuestions('van')).waitingOnMe.map((w) => `${w.askId === ask.id}:${w.q}`), ['true:q1', 'true:q2']);
+		assert.equal((await adapter.waitingCounts()).van, 2);
+	}));
+
+test('a skipped card does not count in waitingCounts for the member who skipped it', () =>
+	withAdapter(async (adapter) => {
+		const ask = await adapter.sendMessage({
+			from: 'van',
+			to: ['cy', 'ivy'],
+			subject: 'Which host?',
+			body: '1. Which host?',
+			questions: [{ text: 'Which host?', options: ['A', 'B'], recommend: 1 }],
+		});
+		await adapter.skipAsk('cy', ask.id, 'q1');
+		const counts = await adapter.waitingCounts();
+		assert.equal(counts.cy, undefined);
+		assert.equal(counts.ivy, 1);
+	}));
+
+test('two skips of one ask at the same time send one FYI', () =>
+	withAdapter(async (adapter) => {
+		const reply = await send(adapter, { subject: 'Reply please', expectsReply: true });
+		const [a, b] = await Promise.all([adapter.skipAsk('van', reply.id), adapter.skipAsk('van', reply.id)]);
+		assert.deepEqual([a.skipped, b.skipped].sort(), [false, true]);
+		const fyis = (await adapter.listInbox('ivy')).filter((m) => m.subject?.startsWith('Re') || m.hasParent);
+		assert.equal(fyis.length, 1);
+	}));
+
+test('two skips that both found the row still send one FYI: the skip is reserved under the lock before sending', () =>
+	withAdapter(async (adapter) => {
+		const reply = await send(adapter, { subject: 'Reply please', expectsReply: true });
+		const real = adapter.attention.bind(adapter);
+		const rows = await real('van');
+		let arrived = 0;
+		let open;
+		const gate = new Promise((r) => (open = r));
+		adapter.attention = async () => {
+			if (++arrived === 2) open();
+			await gate; // both calls hold the row before either reserves
+			return rows;
+		};
+		const [a, b] = await Promise.all([adapter.skipAsk('van', reply.id), adapter.skipAsk('van', reply.id)]);
+		assert.deepEqual([a.skipped, b.skipped].sort(), [false, true]);
+		assert.equal((await adapter.listInbox('ivy')).filter((m) => m.hasParent).length, 1);
+	}));
+
+test('a failed FYI send rolls the skip back, so the ask stays open and can be skipped again', () =>
+	withAdapter(async (adapter, dir) => {
+		const reply = await send(adapter, { subject: 'Reply please', expectsReply: true });
+		const real = adapter.sendMessage.bind(adapter);
+		adapter.sendMessage = async () => {
+			throw new Error('disk full');
+		};
+		await assert.rejects(adapter.skipAsk('van', reply.id), /disk full/);
+		assert.deepEqual(Object.keys(readInboxState(inboxStatePath(dir, 'van')).skipped), []);
+		assert.deepEqual(brief(await adapter.attention('van')), ['reply:Reply please:']);
+		adapter.sendMessage = real;
+		assert.equal((await adapter.skipAsk('van', reply.id)).skipped, true);
+	}));
+
+test('skipAsk quotes every line of a multi-line card question, so a tag on a later line is not re-sent', () =>
+	withAdapter(async (adapter) => {
+		const ask = await send(adapter, {
+			subject: 'Lines',
+			body: '1. Meadow or Sky?',
+			questions: [{ text: 'Meadow or Sky?\n\nask @nate if unsure', options: ['Meadow', 'Sky'], recommend: 1 }],
+		});
+		const res = await adapter.skipAsk('van', ask.id, 'q1');
+		const fyi = await adapter._readRawMessage(res.messageId);
+		assert.match(fyi.body, /\n> Meadow or Sky\?\n> \n> ask @nate if unsure/);
+		assert.deepEqual(fyi.mentions ?? [], []);
+	}));

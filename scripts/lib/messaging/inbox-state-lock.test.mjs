@@ -39,9 +39,18 @@ test('a live lock makes a writer wait and then give up with ELOCKED; the step ne
 		assert.ok(existsSync(join(dir, 'x.lock')), 'a live lock is not removed');
 	}));
 
-test('a stale lock (old, or its process gone) is taken over; the lock is removed after the step, also when it throws', () =>
+test('an old lock whose holder on this host is alive is never taken over (CodeRabbit #29): ELOCKED, lock kept', () =>
 	tempDir(async (dir) => {
-		writeFileSync(join(dir, 'old.lock'), JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now() - 60_000 }));
+		writeFileSync(join(dir, 'slow.lock'), JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now() - 60_000 }));
+		let ran = false;
+		assert.throws(() => withLockSync(dir, 'slow', () => (ran = true), { waitMs: 60, staleMs: 10 }), (err) => err.code === 'ELOCKED');
+		assert.equal(ran, false);
+		assert.ok(existsSync(join(dir, 'slow.lock')));
+	}));
+
+test('a stale lock (old on another host, or its process gone) is taken over; the lock is removed after the step, also when it throws', () =>
+	tempDir(async (dir) => {
+		writeFileSync(join(dir, 'old.lock'), JSON.stringify({ pid: process.pid, host: `${hostname()}-other`, at: Date.now() - 60_000 }));
 		assert.equal(withLockSync(dir, 'old', () => 'ran', { waitMs: 50 }), 'ran');
 		assert.equal(existsSync(join(dir, 'old.lock')), false);
 

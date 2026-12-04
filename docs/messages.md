@@ -320,7 +320,8 @@ Only initiated messages are held to this, but **adding a human to an existing th
 A decide stays open (in the human's **Needs you** view) until it is answered:
 
 1. **With question cards**: when its questions are answered (see [Questions](#questions)). A plain reply from the human does not close the message by itself; the sender records it as an answer (`answers` with `by` and `via`).
-2. **Without cards** (`expectsReply` or `ask: "decide"`): when a human recipient replies in its thread. A message from a human whose `replyTo` chain reaches an open decide put to them (the nearest one, up to 32 hops) closes it with `resolution: answered`; the adapter writes `resolvedBy`, `resolvedAt` and `resolution` onto it and moves it from its human recipients' inboxes to their archives.
+2. **Without cards, `ask: "decide"`**: when a human recipient replies in its thread. A message from a human whose `replyTo` chain reaches an open decide put to them (the nearest one, up to 32 hops) closes it with `resolution: answered`; the adapter writes `resolvedBy`, `resolvedAt` and `resolution` onto it, moves it from its human recipients' inboxes to their archives, and it leaves every recipient's **Needs you**.
+3. **Without cards, only `expectsReply: true`**: per person. It leaves a To recipient's **Needs you** when that person replies in its thread (or skips it); a reply from someone else does not answer for them, and nothing is written onto the message.
 
 There is no default-applied close: `resolves` is refused. To withdraw a question that went moot, supersede it with an fyi saying so; a superseded decide drops out of **Needs you**.
 

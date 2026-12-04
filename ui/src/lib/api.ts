@@ -239,7 +239,7 @@ export const api = {
 	getAway: (member: string) =>
 		get<{ away: { since: string } | null; held: number }>(`/api/members/${encodeURIComponent(member)}/away`),
 	setAway: (member: string, on: boolean) =>
-		post<{ away: { since: string } | null; released: string[]; summaryId?: string }>(
+		post<{ away: { since: string } | null; released: string[]; summaryId?: string; kept?: string[] }>(
 			`/api/members/${encodeURIComponent(member)}/away`,
 			{ on },
 		),
