@@ -211,3 +211,30 @@ test('profile: an e-mail stored with capitals in members.json is no change when 
 	writeFileSync(join(teamDir, 'members.json'), JSON.stringify(manifest));
 	assert.equal(await call(handler, '/api/members/van/profile', 'van', JSON.stringify({ email: 'van@example.test' }), 'PATCH'), 200);
 });
+
+test('profile: a non-string field or a non-boolean active is refused (400) and writes nothing; multi-line body is fine', async () => {
+	const { handler, teamDir } = await setup();
+	const before = readFileSync(join(teamDir, 'members/ivy/profile.md'), 'utf-8');
+	for (const p of [{ title: ['x\nmodel: other'] }, { description: { a: 1 } }, { active: 'true\nmodel: other' }, { type: 'robot' }, { email: 5 }, { body: ['x'] }, [1]]) {
+		assert.equal(await call(handler, '/api/members/ivy/profile', 'kris', JSON.stringify(p), 'PATCH'), 400, JSON.stringify(p));
+	}
+	assert.equal(readFileSync(join(teamDir, 'members/ivy/profile.md'), 'utf-8'), before);
+	assert.equal(await call(handler, '/api/members/ivy/profile', 'kris', JSON.stringify({ active: false, body: 'line 1\nline 2' }), 'PATCH'), 200);
+});
+
+test('profile editor round trip with empty roles and a role holding a comma: a non-admin save passes', async () => {
+	const { handler, teamDir, roster } = await setup();
+	const manifest = JSON.parse(readFileSync(join(teamDir, 'members.json'), 'utf-8'));
+	manifest.members.find((x: any) => x.name === 'kris').roles = [];
+	manifest.members.find((x: any) => x.name === 'van').roles = ['sales, east', 'dev'];
+	writeFileSync(join(teamDir, 'members.json'), JSON.stringify(manifest));
+	writeFileSync(join(teamDir, 'members/kris/profile.md'), '---\nname: kris\ntitle: T\ndescription: D\ntype: human\nactive: true\nroles: []\n---\n\nBody\n');
+	writeFileSync(join(teamDir, 'members/van/profile.md'), '---\nname: van\ntitle: T\ndescription: D\ntype: human\nactive: true\nroles: ["sales, east", dev]\n---\n\nBody\n');
+	for (const who of ['kris', 'van']) {
+		const m = (await getJson(handler, `/api/members/${who}`, who)).profile.meta;
+		assert.deepEqual(m.roles, roster().find((x) => x.name === who).roles, who);
+		const save = JSON.stringify({ title: 'New', type: m.type, active: m.active !== false, roles: m.roles, description: m.description, body: 'B' });
+		assert.equal(await call(handler, `/api/members/${who}/profile`, who, save, 'PATCH'), 200, who);
+		assert.deepEqual((await getJson(handler, `/api/members/${who}`, who)).profile.meta.roles, roster().find((x) => x.name === who).roles, `${who} after save`);
+	}
+});

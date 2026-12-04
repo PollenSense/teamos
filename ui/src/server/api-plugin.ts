@@ -506,14 +506,46 @@ function parseFrontmatter(content: string): { meta: Record<string, unknown>; bod
 		let val: unknown = line.slice(idx + 1).trim();
 		if (val === 'true') val = true;
 		else if (val === 'false') val = false;
-		else if (typeof val === 'string' && val.startsWith('[') && val.endsWith(']'))
-			val = val
-				.slice(1, -1)
-				.split(',')
-				.map((s) => s.trim().replace(/^["']|["']$/g, ''));
+		else if (typeof val === 'string' && val.startsWith('[') && val.endsWith(']')) val = parseInlineList(val.slice(1, -1));
 		meta[key] = val;
 	}
 	return { meta, body: match[2].trim() };
+}
+
+/**
+ * The inside of an inline list `[a, "b, c", 'd']`, read the way serializeRoles writes it (CodeRabbit #30): `[]` is an
+ * empty list, a quoted item keeps its commas and spaces, `\"` inside double quotes is a quote.
+ */
+export function parseInlineList(inner: string): string[] {
+	const items: string[] = [];
+	let i = 0;
+	const n = inner.length;
+	const skipSpace = () => {
+		while (i < n && /\s/.test(inner[i])) i++;
+	};
+	skipSpace();
+	if (i === n) return items;
+	for (;;) {
+		skipSpace();
+		let item = '';
+		const quote = inner[i] === '"' || inner[i] === "'" ? inner[i] : null;
+		if (quote) {
+			i++;
+			while (i < n && inner[i] !== quote) {
+				if (quote === '"' && inner[i] === '\\' && i + 1 < n) i++;
+				item += inner[i++];
+			}
+			i++; // closing quote
+			while (i < n && inner[i] !== ',') i++;
+		} else {
+			while (i < n && inner[i] !== ',') item += inner[i++];
+			item = item.trim();
+		}
+		items.push(item);
+		if (i >= n) break;
+		i++; // the comma
+	}
+	return items;
 }
 
 async function readJson(path: string, fallback: unknown = null): Promise<any> {
@@ -1745,8 +1777,15 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const name = decodeURIComponent(match[1]);
 						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						const body = JSON.parse(await readBody(req));
+						// Types first (CodeRabbit #30): a non-string would reach the file as text and skip the line-break check.
+						const optString = (v: unknown) => v === undefined || typeof v === 'string';
+						if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, { error: 'The profile patch must be an object.' }, 400);
+						if (!optString(body.title) || !optString(body.description) || !optString(body.body)) return json(res, { error: 'title, description and body must be text.' }, 400);
+						if (!(body.email === undefined || body.email === null || typeof body.email === 'string')) return json(res, { error: 'email must be text or null.' }, 400);
+						if (!(body.type === undefined || body.type === 'ai' || body.type === 'human')) return json(res, { error: 'type must be ai or human.' }, 400);
+						if (!(body.active === undefined || typeof body.active === 'boolean')) return json(res, { error: 'active must be true or false.' }, 400);
 						// One-line fields stay one line: a line break would add a frontmatter key (model, effort, roles).
-						const oneLine = [body?.title, body?.description, body?.type, body?.email, ...(Array.isArray(body?.roles) ? body.roles : [])];
+						const oneLine = [body.title, body.description, body.email, ...(Array.isArray(body.roles) ? body.roles : [])];
 						if (oneLine.some((v) => typeof v === 'string' && /[\r\n]/.test(v))) return json(res, { error: 'Line breaks are not allowed in profile fields.' }, 400);
 						if (body?.roles !== undefined && !(Array.isArray(body.roles) && body.roles.every((r: unknown) => typeof r === 'string'))) return json(res, { error: 'roles must be a list of names.' }, 400);
 						if ((await profilePatchTouchesAccess(name, body)) && !(await isAdmin(req))) return json(res, { error: 'Only an admin may do this.' }, 403);
