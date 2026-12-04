@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { FileMessagingAdapter } from './file.mjs';
 import { inboxStatePath, readInboxState } from './inbox-state.mjs';
-import { startOf, withLockSync } from './sync-lock.mjs';
+import { startFromStat, startOf, withLockSync } from './sync-lock.mjs';
 
 // Review finding 6 of the inbox rework: inbox-state.json is read, changed and renamed by several processes (each
 // member's MCP server delivering or holding mail, the dashboard releasing, pinning, skipping). Without a lock a
@@ -81,6 +81,14 @@ test('a live holder whose start time matches is kept past liveStaleMs; a recorde
 		writeFileSync(join(dir, 'reused2.lock'), JSON.stringify({ pid, host: hostname(), at: Date.now(), start: `${start}1` }));
 		assert.equal(withLockSync(dir, 'reused2', () => 'ran', { waitMs: 50 }), 'ran');
 	})));
+
+test('startFromStat: field 22 after the last ")", a comm with ") " inside, and a zombie that never matches', () => {
+	const rest = (state) => `${state} 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 21 22`;
+	assert.equal(startFromStat(`42 (node) ${rest('S')}`), '987654');
+	assert.equal(startFromStat(`42 (a) b (c) ${rest('R')}`), '987654');
+	assert.equal(startFromStat(`42 (node) ${rest('Z')}`), 'exited');
+	assert.equal(startFromStat(`42 (node) ${rest('X')}`), 'exited');
+});
 
 test('the lock records this process\'s start time', () =>
 	tempDir(async (dir) => {

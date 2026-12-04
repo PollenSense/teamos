@@ -40,12 +40,17 @@ function alive(pid) {
  */
 export function startOf(pid) {
 	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8');
-		const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-		return fields[19] || null; // fields[0] is field 3 (state)
+		return startFromStat(readFileSync(`/proc/${pid}/stat`, 'utf-8'));
 	} catch {
 		return null;
 	}
+}
+
+/** The start field of a /proc/<pid>/stat line; 'exited' for a zombie (it holds nothing, so never equals a recorded start). */
+export function startFromStat(stat) {
+	const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' '); // fields[0] is field 3 (state); comm may hold ') '
+	if (fields[0] === 'Z' || fields[0] === 'X') return 'exited';
+	return fields[19] || null;
 }
 
 /** The lock's text, or null when it is gone. */
