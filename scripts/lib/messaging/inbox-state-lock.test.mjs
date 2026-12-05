@@ -16,6 +16,9 @@ import { startFromStat, startOf, withLockSync } from './sync-lock.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 
+/** Process start times come from /proc; where there is none (macOS), the tests that need one are skipped (CodeRabbit #29). */
+const noProc = startOf(process.pid) === null && 'needs /proc (process start times)';
+
 /** Run `fn(pid)` with the pid of a live child process (a holder that is alive but not this process). */
 async function withLiveChild(fn) {
 	const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
@@ -68,10 +71,10 @@ test('a live pid older than liveStaleMs is taken to be reused and taken over; so
 		assert.equal(withLockSync(dir, 'self', () => 'ran', { waitMs: 50 }), 'ran');
 	})));
 
-test('a live holder whose start time matches is kept past liveStaleMs; a recorded start that differs is a reused pid (CodeRabbit #29)', () =>
+test('a live holder whose start time matches is kept past liveStaleMs; a recorded start that differs is a reused pid (CodeRabbit #29)', { skip: noProc }, () =>
 	tempDir((dir) => withLiveChild(async (pid) => {
 		const start = startOf(pid);
-		assert.ok(start, 'this test needs /proc');
+		assert.ok(start, 'the live child has a start time');
 		assert.ok(Number(start) > Number(startOf(process.pid)), 'a later process has a later start time');
 		writeFileSync(join(dir, 'held.lock'), JSON.stringify({ pid, host: hostname(), at: Date.now() - 60_000, start }));
 		let ran = false;
@@ -90,9 +93,13 @@ test('startFromStat: field 22 after the last ")", a comm with ") " inside, and a
 	assert.equal(startFromStat(`42 (node) ${rest('X')}`), 'exited');
 });
 
-test('the lock records this process\'s start time', () =>
+test('the lock records this process\'s start time, and no start where none can be read', () =>
 	tempDir(async (dir) => {
 		const seen = withLockSync(dir, 'z', () => JSON.parse(readFileSync(join(dir, 'z.lock'), 'utf-8')));
+		if (noProc) {
+			assert.equal('start' in seen, false, 'without /proc the lock carries no start');
+			return;
+		}
 		assert.equal(seen.start, startOf(process.pid));
 		assert.match(seen.start, /^\d+$/);
 	}));
