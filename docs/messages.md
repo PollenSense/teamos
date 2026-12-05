@@ -13,6 +13,7 @@ Only one adapter ships today: the **file adapter**, which stores messages on the
 - **Agent-managed inbox.** There is no unread pointer. A message is either in a member's `inbox.json` or their `archives.json` — never both. Members maintain their inboxes as part of their cycle work.
 - **One hop of context is free.** `read_message(id)` inlines the immediately preceding message as a real nested object (same shape, minus its own parent). Deeper history is reached by calling `read_message` again with `parent.id`.
 - **Ids are opaque to agents.** The format is an implementation detail. Agents pass ids through — they do not parse them.
+- **A new thread to a human says what it wants.** Humans can't read everything the team writes. A new thread to a human member is a decide (question cards, `expectsReply`, an @tag of a person, or `ask: decide`) or an fyi (`fyi` or `ask: fyi`). Nothing goes ahead on silence: an open decide waits for its answer. See [Asks](#asks-messages-to-a-human).
 - **Supersede over stack.** When a sender has more to say to the same audience on the same topic, they consolidate via `supersede_message` instead of stacking another message. The new message points back via `supersedes: [...]`; each predecessor is rewritten with `supersededBy` and silently removed from any recipient inbox where it was still unread. Recipients who already archived the predecessor keep it (audit trail) and see the new message arrive separately. Listings collapse a predecessor whenever the consolidated version is reachable in the same mailbox.
 
 ## On-Disk Layout
@@ -84,6 +85,11 @@ Field reference:
 | `expectsReply` | no | `true` when the sender needs a written answer that is not a choice between options; omit otherwise. Never together with `fyi`. See [Inbox sections](#inbox-sections). |
 | `mentions` | no | Array of the member names the body tags with `@name`; written by the server at send time, omit if none. See [Tags](#tags-name). |
 | `effort` | no | Human senders only — refused from an agent. Effort for the recipient cycle that handles this message (`low`…`max`). See README § *Model and effort* |
+| `ask` | see [Asks](#asks-messages-to-a-human) | `decide` or `fyi`. Optional: a new thread (no `replyTo`) with a human member in `to`/`cc` must be a decide or an fyi, and the marks (`questions`, `expectsReply`, an @tag of a person, `fyi`) already say which. An explicit `ask` must agree with them and sets the matching mark. Dropped on mail from a human. |
+| `default` | no | Decide only. One line: what the sender would do without an answer. Stored, checked for shape, not acted on (this fork). |
+| `defaultBy` | no | Decide only. ISO date (or date-time). Stored, checked for shape, not acted on (this fork). |
+| `resolves` | no | Upstream's default-applied close. Refused in this fork: nothing goes ahead on silence. Mail from before the change may carry it. |
+| `resolvedBy` / `resolvedAt` / `resolution` | no | Written by the adapter onto a `decide` without question cards when a human replies in its thread (`resolution: answered`). Older mail may show `default-applied`. |
 
 ### Images
 
@@ -292,6 +298,42 @@ Each member has three json files, all with the same shape:
 
 A single message id may appear in many members' mailbox files (once in the sender's `sent.json`, once in each recipient's `inbox.json` or later `archives.json`). The master store holds exactly one copy of the content.
 
+## Asks: messages to a human
+
+Human members (`type: "human"` in `members.json`) get far more mail than they can read, and most of it does not need them. So the adapter holds a new thread to a human to one of two shapes, and the dashboard shows each where it belongs.
+
+### The rule
+
+A message that **starts** a thread (no `replyTo`) with a human member in `to` or `cc` must say what it wants from them. This fork reads the marks it already had as the two asks (PollenSense; see `POLLENSENSE-CHANGES.md`):
+
+- **decide**: the sender needs something from the human. Question cards (`questions`), `expectsReply: true`, or an @tag of a person in the body each make a message a decide; so does `ask: "decide"`, which on a message without cards sets `expectsReply`. Don't assume the human is up to speed: root the message in its context, so it can be answered cold. The body says what the thing is, where it lives (ticket path, file, message id, commit), what has happened so far, why it matters now, and the options, with a recommendation. **Nothing goes ahead on silence**: an open decide stays in the human's **Needs you** until it is answered, and the sender parks the work that depends on it.
+- **fyi**: nothing is needed. `fyi: true` or `ask: "fyi"` (which sets `fyi`). It is delivered to the inbox like any message and shows in the **FYI** section. Send these sparingly; most status belongs in the sender's own docs or with teammates.
+
+An explicit `ask` must agree with the marks: `ask: "fyi"` on a message with cards or `expectsReply` is refused, and so is `ask: "decide"` on a message marked `fyi`. `default` and `defaultBy` may be sent with a decide; they are checked for shape and stored, and nothing acts on them.
+
+Only initiated messages are held to this, but **adding a human to an existing thread counts as starting one**: a reply whose `to`/`cc` names a human who wasn't on the parent (its `from`, `to` or `cc`, or any human if the parent can't be read) is checked as initiated for that human. Otherwise **replies may be conversational**: they need no mark. Messages **from** a human are never checked, and any `ask` on them is dropped. Mail between agents needs no mark, and `ask: "decide"` to no human is refused. Messages written before the rule load as untagged and display as before. A team without a readable `members.json` has no humans, so nothing is checked.
+
+`send_message` and `supersede_message` refuse a message that breaks the rule, with an error that says how to fix it. The dashboard answers such a send with a 400.
+
+### Closing a decide
+
+A decide stays open (in the human's **Needs you** view) until it is answered:
+
+1. **With question cards**: when its questions are answered (see [Questions](#questions)). A plain reply from the human does not close the message by itself; the sender records it as an answer (`answers` with `by` and `via`).
+2. **Without cards, `ask: "decide"`**: when a human recipient replies in its thread. A message from a human whose `replyTo` chain reaches an open decide put to them (the nearest one, up to 32 hops) closes it with `resolution: answered`; the adapter writes `resolvedBy`, `resolvedAt` and `resolution` onto it, moves it from its human recipients' inboxes to their archives, and it leaves every recipient's **Needs you**.
+3. **Without cards, only `expectsReply: true`**: per person. It leaves a To recipient's **Needs you** when that person replies in its thread (or skips it); a reply from someone else does not answer for them, and nothing is written onto the message.
+
+There is no default-applied close: `resolves` is refused. To withdraw a question that went moot, supersede it with an fyi saying so; a superseded decide drops out of **Needs you**.
+
+### Away switch (PollenSense)
+
+A person can switch **away** on in the dashboard (`POST /api/members/<name>/away {"on": true}`; `GET` reads `{ away, held }`). While it is on, a new message that needs them (a question that waits on them, `expectsReply` with them in `to`, or an `@name` tag of them) is **held**: it is stored as usual but not put in their inbox. The sender learns it from the send result, which lists the person under `held`. When the switch goes off, every held message is delivered at once and the person gets ONE FYI listing them (sender, subject, when held). FYI mail and replies that need nothing are delivered normally. Only people have the switch.
+
+- **Agents:** when a send result lists someone under `held`, park the item (say so in your todo notes) instead of re-sending or nagging; the ask reaches them on their return.
+- **`urgent: true`** on `send_message` / `supersede_message` delivers despite the switch. Only for an outage, an exposed credential or a deadline within days.
+- **Undo / release from the shell:** `node teamos/scripts/away-release.mjs --workspace <project root> <name>` turns the switch off and delivers everything held (`--check` only reads). Use it if the dashboard is not at hand or the feature is backed out while messages are held.
+- State lives in the member's `inbox-state.json` (`away`, `held`, `released`).
+
 ## MCP Tools
 
 These are the tools the messaging adapter exposes to the agent. The contract is designed to be portable to a real email backend — the shape maps cleanly onto SMTP send + IMAP fetch/move.
@@ -311,10 +353,13 @@ send_message({
   answers?: object[],    // optional — answers to the message replyTo points at; see Questions
   fyi?: boolean,         // optional — nothing needed from the recipients; see Inbox sections (not with an @tag in the body)
   expectsReply?: boolean, // optional — a written answer is wanted (not with fyi); see Inbox sections
+  ask?: 'decide' | 'fyi',// optional — the marks say the same; must agree with them (see Asks)
+  default?: string,      // optional, decide only — stored, not acted on
+  defaultBy?: string,    // optional, decide only — ISO date; stored, not acted on
 }) → { id: string, sentAt: string, mentioned?: string[], addedToCc?: string[] }  // the last two when the body tags members; see Tags
 ```
 
-Allocates a new id, writes the message to the master store, appends the id to each recipient's `inbox.json` (both To and Cc) and to the sender's `sent.json`. If `replyTo` is set and no explicit `subject` is provided, the adapter derives `Re: <parent.subject>` (stripping any existing `Re: ` prefix to avoid stacking). Explicit subjects are used verbatim.
+Allocates a new id, writes the message to the master store, appends the id to each recipient's `inbox.json` (both To and Cc) and to the sender's `sent.json`. If `replyTo` is set and no explicit `subject` is provided, the adapter derives `Re: <parent.subject>` (stripping any existing `Re: ` prefix to avoid stacking). Explicit subjects are used verbatim. An fyi goes to the inbox like any other message (the FYI section); see [Asks](#asks-messages-to-a-human).
 
 ### `supersede_message`
 
@@ -329,6 +374,7 @@ supersede_message({
   projectCode?: string,  // optional
   fyi?: boolean,         // optional — see Inbox sections
   expectsReply?: boolean, // optional — see Inbox sections
+  ask?, default?, defaultBy?, // as for send_message
 }) → { id, sentAt, supersededIds, unreadRemoved, alreadyDelivered, mentioned?, addedToCc? }
 ```
 
@@ -380,7 +426,8 @@ list_inbox() → InboxEntry[]
 Returns summaries for every id in the caller's `inbox.json`, newest first:
 
 ```
-{ id, from, to, cc, subject, sentAt, projectCode, hasParent, supersedes?, supersededBy?, fyi?, expectsReply?, mentions? }
+{ id, from, to, cc, subject, sentAt, projectCode, hasParent, supersedes?, supersededBy?, fyi?, expectsReply?, mentions?,
+  ask?, default?, defaultBy?, resolves?, resolvedBy?, resolution? }
 ```
 
 `hasParent` is `true` when `replyTo` is set, so the UI or agent can indicate "this is part of a thread" without fetching the full message. `supersedes` (when present) lists the predecessor ids that this message consolidates; `supersededBy` (when present) is the id of a later message that consolidates this one.
@@ -471,8 +518,15 @@ so the web dashboard reconstructs threads at read time over the same adapter:
   text.
 - `POST /api/attachments?name=` (raw image bytes → `{ token, name, size, mime }`) and
   `GET /api/messages/:id/attachments/:name` — see [Images](#images).
+- `GET /api/members/:name/attention` — what a human member needs to see:
+  `needs` (open `decide` messages put to them, from their inbox and archives,
+  soonest `defaultBy` first, with `overdue` set once it has passed) and `fyi`
+  (`ask: fyi` mail from the last 14 days, newest first). The **Needs you** page
+  renders it: the open questions with sender, default and date (overdue ones
+  highlighted), and the FYI digest grouped by day, collapsed. Messages in the
+  mailbox carry `decide` / `fyi` badges, and a decide shows its default.
 
-Both are dashboard-only views. They add nothing to the MCP surface, the
+These are dashboard-only views. They add nothing to the MCP surface, the
 supersede-collapse rule is applied exactly as `list_inbox` applies it, and an
 adapter that implements the tools above gets the threaded view for free.
 

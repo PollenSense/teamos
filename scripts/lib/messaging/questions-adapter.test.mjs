@@ -71,7 +71,7 @@ test('questions survive the file as one JSON line, and old fields parse as befor
 		assert.equal(msg.questions[1].recommend, 2);
 
 		// a message with neither field has neither key in its file
-		const plain = await adapter.sendMessage({ from: 'ivy', to: ['kris'], subject: 'p', body: 'b' });
+		const plain = await adapter.sendMessage({ from: 'ivy', to: ['kris'], subject: 'p', body: 'b', fyi: true });
 		const rawPlain = await readFile(join(dir, 'messages', `${plain.id}.md`), 'utf-8');
 		assert.doesNotMatch(rawPlain, /^(questions|answers):/m);
 		assert.equal((await adapter.readMessage(plain.id)).questions, undefined);
@@ -141,7 +141,7 @@ test('answering is refused with the reason, nothing is sent', () =>
 		await refuse('cy', [{ q: 'q1', dismissed: true }], /only someone on the message/);
 		await assert.rejects(adapter.sendMessage({ from: 'kris', to: ['ivy'], replyTo: id, body: 'x', answers: [] }), /non-empty list/);
 
-		const plain = await adapter.sendMessage({ from: 'ivy', to: ['kris'], subject: 'plain', body: 'no questions here' });
+		const plain = await adapter.sendMessage({ from: 'ivy', to: ['kris'], subject: 'plain', body: 'no questions here', fyi: true });
 		await assert.rejects(answer(adapter, 'kris', plain.id, [{ q: 'q1', option: 1 }]), /asked no questions/);
 
 		const inbox = await adapter.listInbox('ivy');
@@ -225,7 +225,7 @@ test('supersede keeps the predecessor\'s questions, and is refused once a questi
 
 		await answer(adapter, 'kris', second.id, [{ q: 'q1', option: 1 }]);
 		await assert.rejects(
-			adapter.supersedeMessage({ from: 'ivy', supersedes: [second.id], to: ['kris', 'van'], cc: ['alton'], body: 'again' }),
+			adapter.supersedeMessage({ from: 'ivy', supersedes: [second.id], to: ['kris', 'van'], cc: ['alton'], body: 'again', fyi: true }),
 			(e) => e.status === 400 && /answers do not carry across.*follow-up/.test(e.message),
 		);
 		await assert.rejects(answer(adapter, 'van', first.id, [{ q: 'q2', option: 1 }]), /was replaced by/);

@@ -192,6 +192,12 @@ interface MessagingAdapter {
 	questionStates?(): Promise<Map<string, FoldedAsk>>;
 	listQuestions?(member: string): Promise<{ waitingOnMe: WaitingItem[]; asked: unknown[] }>;
 	waitingCounts?(): Promise<Record<string, number>>;
+	/** What a member owes, one row per open ask (PollenSense; the file adapter has it, attention.mjs). */
+	attention?(member: string, opts?: { folded?: Map<string, FoldedAsk> }): Promise<unknown[]>;
+	/** Skip ("not me") one ask on a member's list; `q` for a card question (PollenSense; the file adapter has it). */
+	skipAsk?(member: string, askId: string, q?: string): Promise<{ skipped: boolean; messageId?: string }>;
+	awayState?(member: string): Promise<{ away: { since: string } | null; held: number }>;
+	setAway?(member: string, on: boolean): Promise<{ away: { since: string } | null; released: string[]; summaryId?: string; kept?: string[] }>;
 	/** Inbox sections and pins (the file adapter has them; without them every inbox message is FYI). */
 	inboxSections?(
 		member: string,
@@ -731,6 +737,39 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
 		const member = (manifest.members ?? []).find((m: any) => m.name === me.name);
 		return Array.isArray(member?.roles) && member.roles.includes('admin');
+	}
+
+	/**
+	 * The inbox routes that act for a person (Skip, the away switch, archive a thread; PollenSense, inbox rework
+	 * review finding 7). With a locked identity only that person, or a member whose roles include `admin`, may act
+	 * for them. Unlocked (localhost dev, the host's own requests) keeps the old behaviour.
+	 */
+	async function mayActFor(req: IncomingMessage, member: string): Promise<boolean> {
+		const me = await resolveIdentity(req);
+		if (!me.locked) return true;
+		if (!me.name) return false;
+		if (me.name === member) return true;
+		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+		const self = (manifest.members ?? []).find((m: any) => m.name === me.name);
+		return Array.isArray(self?.roles) && self.roles.includes('admin');
+	}
+
+	/**
+	 * The per-message routes (archive, unarchive, delete, pin/unpin, PUT todos; PollenSense, inbox rework second
+	 * review finding 2). Asks are derived from the inbox, so moving or deleting a person's mail drops their asks.
+	 * With a locked identity: a person's (type `human`) mailbox and todos only by that person or an admin; an agent's
+	 * by any signed-in member, since people run the agents from the dashboard. Unlocked keeps the old behaviour.
+	 */
+	async function mayManage(req: IncomingMessage, member: string): Promise<boolean> {
+		const me = await resolveIdentity(req);
+		if (!me.locked) return true;
+		if (!me.name) return false;
+		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+		const target = (manifest.members ?? []).find((m: any) => m.name === member);
+		// A name outside the roster (e.g. an encoded `van/.`, which joins to van's folder) is refused, never treated as an agent.
+		if (!target) return false;
+		if (target.type !== 'human') return true;
+		return mayActFor(req, member);
 	}
 
 	async function hasTickets(): Promise<boolean> {
@@ -1572,6 +1611,57 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						return json(res, await messagingAdapter.listQuestions(member));
 					}
 
+					// What a member owes, one row per open ask (PollenSense; plan point 3): the Needs you list.
+					const attentionMatch = path.match(/^\/api\/members\/([^/]+)\/attention$/);
+					if (attentionMatch && method === 'GET') {
+						const member = decodeURIComponent(attentionMatch[1]);
+						if (!messagingAdapter.attention) return json(res, { error: 'This messaging adapter has no attention list.' }, 501);
+						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						return json(res, { needs: await messagingAdapter.attention(member) });
+					}
+
+					// Skip ("not me"; plan point 4): body { askId, q? }. The ask leaves the member's list and the asker gets one FYI.
+					const skipMatch = path.match(/^\/api\/members\/([^/]+)\/attention\/skip$/);
+					if (skipMatch && method === 'POST') {
+						const member = decodeURIComponent(skipMatch[1]);
+						if (!messagingAdapter.skipAsk) return json(res, { error: 'This messaging adapter has no skip.' }, 501);
+						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						if (!(await mayActFor(req, member))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
+						let input: { askId?: unknown; q?: unknown };
+						try {
+							input = JSON.parse(await readBody(req));
+						} catch {
+							return json(res, { error: 'Body must be JSON: { askId, q? }' }, 400);
+						}
+						if (typeof input?.askId !== 'string' || !input.askId || (input.q != null && typeof input.q !== 'string')) {
+							return json(res, { error: 'askId (string) is required; q, when given, is a string' }, 400);
+						}
+						return json(res, await messagingAdapter.skipAsk(member, input.askId, (input.q as string | undefined) ?? undefined));
+					}
+
+					// Away switch (PollenSense; plan point 6b). GET: { away: { since } | null, held }. POST { on: boolean }:
+					// on = new asks to the person are held; off = every held ask is delivered with one FYI summary. People only
+					// (the adapter answers 400 for an agent). Posting off when already off still releases anything held.
+					const awayMatch = path.match(/^\/api\/members\/([^/]+)\/away$/);
+					if (awayMatch && (method === 'GET' || method === 'POST')) {
+						const member = decodeURIComponent(awayMatch[1]);
+						if (!messagingAdapter.awayState || !messagingAdapter.setAway) return json(res, { error: 'This messaging adapter has no away switch.' }, 501);
+						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						if (method === 'GET') return json(res, await messagingAdapter.awayState(member));
+						if (!(await mayActFor(req, member))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
+						let input: { on?: unknown };
+						try {
+							input = JSON.parse(await readBody(req));
+						} catch {
+							return json(res, { error: 'Body must be JSON: { on: boolean }' }, 400);
+						}
+						if (typeof input?.on !== 'boolean') return json(res, { error: 'on (boolean) is required' }, 400);
+						return json(res, await messagingAdapter.setAway(member, input.on));
+					}
+
 					// Bodies for a whole thread in one round trip — the dashboard opens
 					// threads, not single messages.
 					if (path === '/api/messages/batch' && method === 'POST') {
@@ -1616,6 +1706,34 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					match = path.match(/^\/api\/members\/([^/]+)\/threads$/);
 					if (match && method === 'GET') {
 						return json(res, await buildThreads(decodeURIComponent(match[1])));
+					}
+
+					// Archive a whole thread (PollenSense; inbox rework plan point 5): every message of the thread still in
+					// the member's inbox moves to archives in one call. Open asks stay on the attention list (it reads the
+					// archives too); a later message that needs the member lands in the inbox and brings the thread back.
+					match = path.match(/^\/api\/members\/([^/]+)\/threads\/([^/]+)\/archive$/);
+					if (match && method === 'POST') {
+						const member = decodeURIComponent(match[1]);
+						const threadId = decodeURIComponent(match[2]);
+						const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
+						if (!(await mayActFor(req, member))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
+						// The inbox is read here without a fallback: an empty list after a failed read must not answer 200.
+						let inboxIds: Set<string>;
+						try {
+							inboxIds = new Set((await messagingAdapter.listInbox(member)).map((e) => e.id));
+						} catch {
+							return json(res, { error: 'The inbox could not be read; nothing was archived.' }, 503);
+						}
+						const thread = (await buildThreads(member)).find((t) => t.id === threadId);
+						if (!thread) return json(res, { error: 'No such thread for this member' }, 404);
+						const archived: string[] = [];
+						for (const m of thread.messages) {
+							if (!inboxIds.has(m.id)) continue;
+							await messagingAdapter.archiveMessage(member, m.id);
+							archived.push(m.id);
+						}
+						return json(res, { archived });
 					}
 
 					// ─── Sprint view (read-only) ─────────────────────────────
@@ -1674,6 +1792,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match && method === 'POST') {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await messagingAdapter.archiveMessage(name, id);
 						return json(res, { ok: true });
 					}
@@ -1685,6 +1804,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const id = decodeURIComponent(match[2]);
 						const act = method === 'POST' ? messagingAdapter.pinMessage : messagingAdapter.unpinMessage;
 						if (!act) return json(res, { error: 'This messaging adapter has no pins.' }, 501);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await act.call(messagingAdapter, name, id);
 						return json(res, { ok: true });
 					}
@@ -1701,6 +1821,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match && method === 'POST') {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await messagingAdapter.unarchiveMessage(name, id);
 						return json(res, { ok: true });
 					}
@@ -1709,6 +1830,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match && method === 'DELETE') {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await messagingAdapter.deleteInboxMessage(name, id);
 						return json(res, { ok: true });
 					}
@@ -1717,6 +1839,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match && method === 'DELETE') {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						await messagingAdapter.deleteArchivedMessage(name, id);
 						return json(res, { ok: true });
 					}
@@ -1727,6 +1850,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						const todosPath = join(teamDir, 'members', name, 'todo.json');
 						if (method === 'GET') return json(res, await readJson(todosPath, { items: [] }));
 						if (method === 'PUT') {
+							if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 							const data = JSON.parse(await readBody(req));
 							await writeFile(todosPath, JSON.stringify(data, null, '\t'), 'utf-8');
 							return json(res, { ok: true });
