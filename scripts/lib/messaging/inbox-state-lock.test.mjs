@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -160,6 +160,35 @@ test('an ask to a member whose state lock is held is delivered, not failed (Code
 		assert.ok((await adapter.listInbox('van')).some((m) => m.id === sent.id), 'delivered to the inbox');
 		assert.ok((await adapter.listSent('ivy')).some((m) => m.id === sent.id), 'in the sender\'s sent');
 	})));
+
+test('an ask to an away member whose lock fails with another error (not ELOCKED) is delivered, not failed (CodeRabbit #29 round 4)', () =>
+	tempDir(async (dir) => {
+		await writeFile(join(dir, 'members.json'), JSON.stringify({ members: [{ name: 'van', type: 'human' }, { name: 'ivy', type: 'ai' }] }));
+		const adapter = new FileMessagingAdapter(dir);
+		await adapter.setAway('van', true);
+		// A file where the lock folder should be: creating the lock fails with EEXIST/ENOTDIR, also as root.
+		rmSync(join(dir, '.logs', 'locks'), { recursive: true, force: true });
+		writeFileSync(join(dir, '.logs', 'locks'), 'not a folder');
+		const errors = [];
+		const origError = console.error;
+		console.error = (...a) => errors.push(a.join(' '));
+		let plain, card;
+		try {
+			plain = await adapter.sendMessage({ from: 'ivy', to: ['van'], subject: 'S', body: 'Reply please', expectsReply: true });
+			card = await adapter.sendMessage({ from: 'ivy', to: ['van'], subject: 'Q', body: '1. Which?', questions: [{ text: 'Which?', options: [{ label: 'A' }, { label: 'B' }], recommend: 1 }] });
+		} finally {
+			console.error = origError;
+		}
+		assert.notEqual(plain.id, card.id);
+		const inbox = (await adapter.listInbox('van')).map((m) => m.id);
+		const sent = (await adapter.listSent('ivy')).map((m) => m.id);
+		for (const id of [plain.id, card.id]) {
+			assert.equal(inbox.filter((x) => x === id).length, 1, 'delivered to the inbox once');
+			assert.equal(sent.filter((x) => x === id).length, 1, 'in the sender\'s sent once');
+		}
+		assert.equal(errors.length, 2, 'one log line per ask');
+		assert.match(errors[0], /away hold for van not recorded/);
+	}));
 
 function child(teamDir, tag, count) {
 	const script = `

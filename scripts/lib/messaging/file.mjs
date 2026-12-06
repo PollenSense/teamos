@@ -672,8 +672,10 @@ export class FileMessagingAdapter {
 
 	/**
 	 * Record `id` as held for `member` when their away switch is on; true when held. One synchronous step.
-	 * When the member's state lock cannot be had (ELOCKED) the ask is delivered, not held: a send never fails
-	 * part-way because of the away switch (CodeRabbit #29); an away person seeing one ask early is the safe side.
+	 * When the hold cannot be recorded (the member's state lock is busy, ELOCKED, or the lock or state file
+	 * fails in any other way, e.g. EACCES) the ask is delivered, not held: the message file is already written, so
+	 * a send never fails part-way because of the away switch (CodeRabbit #29, rounds 2 and 4); an away person
+	 * seeing one ask early is the safe side. The error is logged once on stderr.
 	 */
 	_holdIfAway(member, id) {
 		let held = false;
@@ -686,7 +688,7 @@ export class FileMessagingAdapter {
 				return true;
 			});
 		} catch (err) {
-			if (err?.code !== 'ELOCKED') throw err;
+			console.error(`teamos: away hold for ${member} not recorded (${err?.code ?? err?.message ?? err}); ${id} delivered instead`);
 			return false;
 		}
 		return held;
