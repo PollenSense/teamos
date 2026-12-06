@@ -182,6 +182,8 @@ interface MessagingAdapter {
 	}): Promise<{ id: string; sentAt: string; supersededIds: string[]; unreadRemoved: number; alreadyDelivered: number }>;
 	readMessage(id: string, opts?: { inlineParent?: boolean }): Promise<Message>;
 	listInbox(member: string): Promise<MessageSummary[]>;
+	/** Inbox ids read strictly: throws on an unreadable or malformed mailbox file (PollenSense; the file adapter has it). */
+	inboxIdsStrict?(member: string): Promise<string[]>;
 	listSent(member: string, opts?: { to?: string[] }): Promise<MessageSummary[]>;
 	listArchives(member: string): Promise<MessageSummary[]>;
 	archiveMessage(member: string, id: string): Promise<void>;
@@ -1719,9 +1721,13 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						if (!(manifest.members ?? []).some((m: { name?: string }) => m.name === member)) return json(res, { error: 'Unknown member' }, 404);
 						if (!(await mayActFor(req, member))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						// The inbox is read here without a fallback: an empty list after a failed read must not answer 200.
+						// The file adapter's listInbox reads a broken mailbox file as empty, so the strict read is used
+						// where the adapter has it (CodeRabbit #29 round 4).
 						let inboxIds: Set<string>;
 						try {
-							inboxIds = new Set((await messagingAdapter.listInbox(member)).map((e) => e.id));
+							inboxIds = messagingAdapter.inboxIdsStrict
+								? new Set(await messagingAdapter.inboxIdsStrict(member))
+								: new Set((await messagingAdapter.listInbox(member)).map((e) => e.id));
 						} catch {
 							return json(res, { error: 'The inbox could not be read; nothing was archived.' }, 503);
 						}

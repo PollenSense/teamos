@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -122,11 +122,32 @@ test('a failed inbox read answers 503 and archives nothing', async () => {
 	const before = await inboxIds(adapter, 'van');
 	const realList = adapter.listInbox.bind(adapter);
 	const realSections = adapter.inboxSections.bind(adapter);
+	const realStrict = adapter.inboxIdsStrict.bind(adapter);
 	adapter.listInbox = async () => { throw new Error('disk'); };
 	adapter.inboxSections = async () => { throw new Error('disk'); };
+	adapter.inboxIdsStrict = async () => { throw new Error('disk'); };
 	const r = await call(handler, `/api/members/van/threads/${encodeURIComponent(root.id)}/archive`);
 	adapter.listInbox = realList;
 	adapter.inboxSections = realSections;
+	adapter.inboxIdsStrict = realStrict;
 	assert.equal(r.status, 503);
 	assert.deepEqual(await inboxIds(adapter, 'van'), before);
+});
+
+test('a malformed inbox file answers 503 and archives nothing (CodeRabbit #29 round 4)', async () => {
+	const { adapter, handler } = await setup();
+	const { root } = await threeMessageThread(adapter);
+	const inboxFile = join(adapter.teamDir, 'members', 'van', 'inbox.json');
+	for (const broken of ['{"items": [', '{"note": "no items"}']) {
+		writeFileSync(inboxFile, broken);
+		const r = await call(handler, `/api/members/van/threads/${encodeURIComponent(root.id)}/archive`);
+		assert.equal(r.status, 503, broken);
+		assert.equal(readFileSync(inboxFile, 'utf-8'), broken, 'the broken file is left as it was');
+		assert.deepEqual((await adapter.listArchives('van')).map((e: { id: string }) => e.id), [], 'nothing archived');
+	}
+});
+
+test('a member with no inbox file yet: the strict read is an empty inbox, not an error', async () => {
+	const { adapter } = await setup();
+	assert.deepEqual(await adapter.inboxIdsStrict('van'), []);
 });

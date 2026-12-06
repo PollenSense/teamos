@@ -473,6 +473,24 @@ export class FileMessagingAdapter {
 		}
 	}
 
+	/**
+	 * The ids in `member`'s inbox, read strictly (PollenSense; CodeRabbit #29 round 4): a missing file is an empty
+	 * inbox, but a file that cannot be read or is not a mailbox throws, so a caller that acts on the list (archive a
+	 * thread) does not take a broken file for an empty inbox. `_readMailbox` stays lenient for the views.
+	 */
+	async inboxIdsStrict(member) {
+		let raw;
+		try {
+			raw = await readFile(this._mailboxPath(member, 'inbox'), 'utf-8');
+		} catch (err) {
+			if (err?.code === 'ENOENT') return [];
+			throw err;
+		}
+		const data = JSON.parse(raw);
+		if (!data || typeof data !== 'object' || !Array.isArray(data.items)) throw new Error(`inbox of ${member} is not a mailbox (no items list)`);
+		return data.items;
+	}
+
 	_readMailboxSync(member, kind) {
 		try {
 			const data = JSON.parse(readFileSync(this._mailboxPath(member, kind), 'utf-8'));
