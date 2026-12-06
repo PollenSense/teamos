@@ -147,6 +147,27 @@ test('a malformed inbox file answers 503 and archives nothing (CodeRabbit #29 ro
 	}
 });
 
+test('the thread is grouped from the strict read: a later failed inbox read cannot drop replies (CodeRabbit #29 round 5)', async () => {
+	const { adapter, handler } = await setup();
+	// Van starts the thread (his sent box), Ivy's two replies exist only in his inbox.
+	const root = await adapter.sendMessage({ from: 'van', to: ['ivy'], subject: 'Palette', body: 'Meadow or Sky?' });
+	await tick();
+	const r1 = await adapter.sendMessage({ from: 'ivy', to: ['van'], subject: 'Re: Palette', body: 'Sky', replyTo: root.id });
+	await tick();
+	const r2 = await adapter.sendMessage({ from: 'ivy', to: ['van'], subject: 'Re: Palette', body: 'or Meadow', replyTo: r1.id });
+	const realList = adapter.listInbox.bind(adapter);
+	const realSections = adapter.inboxSections.bind(adapter);
+	// The strict read succeeds; every later inbox read fails and would fall back to an empty inbox.
+	adapter.listInbox = async () => { throw new Error('disk'); };
+	adapter.inboxSections = async () => { throw new Error('disk'); };
+	const r = await call(handler, `/api/members/van/threads/${encodeURIComponent(root.id)}/archive`);
+	adapter.listInbox = realList;
+	adapter.inboxSections = realSections;
+	assert.equal(r.status, 200);
+	assert.deepEqual(new Set(r.body.archived), new Set([r1.id, r2.id]));
+	assert.deepEqual(await inboxIds(adapter, 'van'), []);
+});
+
 test('a member with no inbox file yet: the strict read is an empty inbox, not an error', async () => {
 	const { adapter } = await setup();
 	assert.deepEqual(await adapter.inboxIdsStrict('van'), []);

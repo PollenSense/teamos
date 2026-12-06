@@ -957,14 +957,17 @@ export function teamosApi(opts: ApiOptions): Plugin {
 	/** Cap on how far a replyTo walk follows before giving up on a malformed chain. */
 	const MAX_CHAIN_DEPTH = 128;
 
-	async function buildThreads(member: string): Promise<Thread[]> {
+	// `strictInboxIds`: the inbox as the caller already read it without a fallback (archive-thread). When given,
+	// thread membership uses that list, so a second read that fails and falls back to empty cannot drop the
+	// inbox-only messages of a thread (CodeRabbit #29 round 5).
+	async function buildThreads(member: string, strictInboxIds?: string[]): Promise<Thread[]> {
 		// Mailbox membership comes from the adapter listings, not the raw json, so
 		// the supersede-collapse rule applies here exactly as it does everywhere
 		// else and the tab badge matches the dashboard's inbox count.
 		const boxesById = new Map<string, MailBox[]>();
 		const sections = await inboxSectionsOf(member);
 		const listers: Record<MailBox, () => Promise<MessageSummary[]>> = {
-			inbox: async () => sections.inbox,
+			inbox: async () => (strictInboxIds ? strictInboxIds.map((id) => ({ id }) as MessageSummary) : sections.inbox),
 			sent: () => messagingAdapter.listSent(member),
 			archives: () => messagingAdapter.listArchives(member),
 		};
@@ -1814,15 +1817,17 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						// The inbox is read here without a fallback: an empty list after a failed read must not answer 200.
 						// The file adapter's listInbox reads a broken mailbox file as empty, so the strict read is used
 						// where the adapter has it (CodeRabbit #29 round 4).
-						let inboxIds: Set<string>;
+						let strictIds: string[];
 						try {
-							inboxIds = messagingAdapter.inboxIdsStrict
-								? new Set(await messagingAdapter.inboxIdsStrict(member))
-								: new Set((await messagingAdapter.listInbox(member)).map((e) => e.id));
+							strictIds = messagingAdapter.inboxIdsStrict
+								? await messagingAdapter.inboxIdsStrict(member)
+								: (await messagingAdapter.listInbox(member)).map((e) => e.id);
 						} catch {
 							return json(res, { error: 'The inbox could not be read; nothing was archived.' }, 503);
 						}
-						const thread = (await buildThreads(member)).find((t) => t.id === threadId);
+						const inboxIds = new Set(strictIds);
+						// The thread is grouped from the same read, never from a second one (CodeRabbit #29 round 5).
+						const thread = (await buildThreads(member, strictIds)).find((t) => t.id === threadId);
 						if (!thread) return json(res, { error: 'No such thread for this member' }, 404);
 						const archived: string[] = [];
 						for (const m of thread.messages) {

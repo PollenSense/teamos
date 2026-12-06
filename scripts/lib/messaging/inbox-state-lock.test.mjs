@@ -190,6 +190,35 @@ test('an ask to an away member whose lock fails with another error (not ELOCKED)
 		assert.match(errors[0], /away hold for van not recorded/);
 	}));
 
+test('a card ask to an away member whose state write fails after the lock is taken is delivered, not failed (CodeRabbit #29 round 5)', () =>
+	tempDir(async (dir) => {
+		await writeFile(join(dir, 'members.json'), JSON.stringify({ members: [{ name: 'van', type: 'human' }, { name: 'ivy', type: 'ai' }] }));
+		const adapter = new FileMessagingAdapter(dir);
+		await adapter.setAway('van', true);
+		// The lock is taken and the state read works; the write fails: a folder where the temp file goes (EISDIR, also as root).
+		const statePath = adapter._statePath('van');
+		const stateBefore = readFileSync(statePath, 'utf-8');
+		const tmp = `${statePath}.${process.pid}.tmp`;
+		mkdirSync(tmp);
+		const errors = [];
+		const origError = console.error;
+		console.error = (...a) => errors.push(a.join(' '));
+		let card;
+		try {
+			card = await adapter.sendMessage({ from: 'ivy', to: ['van'], subject: 'Q', body: '1. Which?', questions: [{ text: 'Which?', options: [{ label: 'A' }, { label: 'B' }], recommend: 1 }] });
+		} finally {
+			console.error = origError;
+			rmSync(tmp, { recursive: true, force: true });
+		}
+		assert.equal((await adapter.listInbox('van')).filter((m) => m.id === card.id).length, 1, 'delivered to the inbox once');
+		assert.equal((await adapter.listSent('ivy')).filter((m) => m.id === card.id).length, 1, 'in the sender\'s sent once');
+		assert.equal(errors.length, 1, 'one log line');
+		assert.match(errors[0], /away hold for van not recorded \(EISDIR\)/);
+		assert.equal(readFileSync(statePath, 'utf-8'), stateBefore, 'state file unchanged: not held');
+		// The lock was released (a lock left by this process would be taken over silently, so check the file).
+		assert.equal(existsSync(join(dir, '.logs', 'locks', 'inbox-state-van.lock')), false, 'lock released');
+	}));
+
 function child(teamDir, tag, count) {
 	const script = `
 		import { FileMessagingAdapter } from ${JSON.stringify(join(here, 'file.mjs'))};
