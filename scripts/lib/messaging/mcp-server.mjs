@@ -503,6 +503,24 @@ const BASE_TOOLS = [
 				notes: { type: 'string', description: 'Free-form context, blockers, or progress' },
 				projectCode: { type: 'string', description: 'Optional project tag' },
 				status: { type: 'string', enum: ['blocked'], description: 'Rare — usually added unblocked and blocked later' },
+				stage: {
+					type: 'string',
+					enum: ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'canceled'],
+					description: 'Board stage for the new task: backlog, todo (the default), in_progress or in_review',
+				},
+				parent: { type: ['string', 'null'], description: 'Id of the parent task; null clears it' },
+				links: {
+					type: ['array', 'null'],
+					description: 'Relations to other tasks; replaces the whole list ([] or null clears it)',
+					items: {
+						type: 'object',
+						properties: {
+							type: { type: 'string', enum: ['blockedBy', 'blocks', 'related', 'duplicate'] },
+							id: { type: 'string', description: 'The other task id' },
+						},
+						required: ['type', 'id'],
+					},
+				},
 				effort: EFFORT_PROP,
 			},
 			required: ['title', 'priority'],
@@ -522,6 +540,24 @@ const BASE_TOOLS = [
 				notes: { type: 'string' },
 				projectCode: { type: 'string' },
 				status: { type: ['string', 'null'], enum: ['blocked', null], description: 'Set to "blocked" or null to clear' },
+				stage: {
+					type: 'string',
+					enum: ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'canceled'],
+					description: 'Board stage (a task without one is in todo). done or canceled moves it to your done list, out of your prompt',
+				},
+				parent: { type: ['string', 'null'], description: 'Id of the parent task; null clears it' },
+				links: {
+					type: ['array', 'null'],
+					description: 'Relations to other tasks; replaces the whole list ([] or null clears it)',
+					items: {
+						type: 'object',
+						properties: {
+							type: { type: 'string', enum: ['blockedBy', 'blocks', 'related', 'duplicate'] },
+							id: { type: 'string', description: 'The other task id' },
+						},
+						required: ['type', 'id'],
+					},
+				},
 				effort: EFFORT_PATCH_PROP,
 			},
 			required: ['id'],
@@ -530,7 +566,7 @@ const BASE_TOOLS = [
 	{
 		name: 'complete_todo',
 		description:
-			'Remove a todo from your list — there is no "done" state. History belongs in state.md or commit messages. Errors if the id is not on your list.',
+			'Mark a todo done: it leaves your open list (and your prompt) and moves to your done list, which the board shows for 14 days. Same as update_todo with stage "done". Errors if the id is not on your open list.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -907,7 +943,7 @@ async function handleToolCall(name, args) {
 			return textResult(await tasks.listTodos(resolveMember(args)));
 
 		case 'add_todo': {
-			const { title, priority, description, notes, projectCode, status, effort } = args;
+			const { title, priority, description, notes, projectCode, status, effort, stage, parent, links } = args;
 			const { id } = await tasks.addTodo(resolveMember(args), {
 				title,
 				priority,
@@ -916,6 +952,9 @@ async function handleToolCall(name, args) {
 				projectCode,
 				status,
 				effort,
+				stage,
+				parent,
+				links,
 			});
 			return textResult({ id });
 		}

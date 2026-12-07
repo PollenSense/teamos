@@ -6,8 +6,8 @@ Only one adapter ships today: the **file adapter**, which keeps todos in `team/m
 
 ## Design Principles
 
-- **Per-member ownership.** A todo lives in exactly one member's list. There is no cross-member task; collaboration happens through messages.
-- **Only open items.** The list holds incomplete work only. Completing a todo removes it from the list — there is no "done" state. History belongs in `state.md` or commit messages, not the todo store.
+- **Per-member ownership.** A todo lives in exactly one member's list, or in the shared Unassigned list (owner name `_unassigned`, `team/tasks/unassigned.json`) until someone takes it. There is no cross-member task; collaboration happens through messages.
+- **Open items in the prompt, finished items beside it.** `todo.json` holds open work only. A task whose `stage` becomes `done` or `canceled` (including through `complete_todo`) moves to `todo-done.json` with a `closedAt` time; the board shows it for 14 days and a stage change back to an open stage reopens it. The agent's prompt shows only the open list.
 - **Priority is the scheduling knob.** Each item carries a priority (`pressing` / `today` / `thisWeek` / `later`) that feeds directly into the runner's fair scheduler. Mislabelling wastes the member's cycles.
 - **Blocked items are inert, not just deprioritized.** An item with `status: "blocked"` remains in the list and in the agent's prompt, but the scheduler treats it as non-work — it will *not* trigger a cycle on its own. A member whose only items are blocked goes dormant until something else arrives (a message, a due event, a new todo). Use `blocked` only when the unblock will come from outside the member (another member, an inbox message, a human). If the agent needs to periodically re-check a stalled item *itself*, leave `status` unset, demote the priority, and describe the block in `notes` / `description` so the item still counts as actionable and still drives cycles.
 - **Ids are opaque to agents.** Every item has an id allocated by the adapter. Agents pass ids through — they do not parse, compare, or construct them. This leaves room for a future adapter to use issue numbers, URLs, or UUIDs.
@@ -19,8 +19,15 @@ Only one adapter ships today: the **file adapter**, which keeps todos in `team/m
 team/
 └── members/
     └── <name>/
-        └── todo.json
+        ├── todo.json          # open tasks
+        └── todo-done.json     # finished tasks (stage done or canceled, with closedAt)
+└── tasks/
+    ├── unassigned.json        # open tasks nobody owns yet
+    └── unassigned-done.json
+└── .logs/tasks/tasks.lock     # write lock (local, not synced)
 ```
+
+Every write takes the lock, reads the file strictly (a file that is not valid JSON is an error, never treated as empty), and writes to a temporary name before renaming it into place.
 
 ### File format
 
@@ -57,6 +64,10 @@ Field reference:
 | `status` | no | `blocked` or omitted; blocked items are skipped by the scheduler |
 | `notes` | no | Free-form updates — progress, blockers, context |
 | `projectCode` | no | Optional project tag for filtering/grouping |
+| `stage` | no | Board column: `backlog` / `todo` / `in_progress` / `in_review` / `done` / `canceled`; omitted = `todo`. `done` and `canceled` live in the done file |
+| `parent` | no | Id of the parent task |
+| `links` | no | List of `{ type, id }`, `type` one of `blockedBy` / `blocks` / `related` / `duplicate`; at most 100, no link to itself. `blocked` stays a separate flag |
+| `closedAt` | done file only | ISO time the task was closed |
 | `effort` | no | Effort for the cycle that handles this todo (`low`…`max`); `null` on update clears it. See README § *Model and effort* |
 
 ### Id format (file adapter)
@@ -95,6 +106,9 @@ add_todo({
   notes?: string,
   projectCode?: string,
   status?: "blocked",       // rare; usually added unblocked and blocked later
+  stage?: string,           // backlog | todo (default) | in_progress | in_review
+  parent?: string,          // id of the parent task
+  links?: { type, id }[],   // blockedBy | blocks | related | duplicate
 }) → { id: string }
 ```
 
@@ -110,12 +124,15 @@ update_todo(id: string, patch: {
   notes?: string,
   projectCode?: string,
   status?: "blocked" | null,   // null clears the blocked status
+  stage?: string,              // done | canceled moves it to the done file; an open stage reopens it
+  parent?: string | null,      // null clears
+  links?: { type, id }[] | null, // replaces the whole list; [] or null clears
 }) → void
 ```
 
 Partial update. Only supplied fields change; others are left untouched. Setting `status: "blocked"` marks the item blocked; `status: null` clears it. This is the canonical way to demote priorities, record progress in `notes`, or block/unblock an item.
 
-Errors if `id` is not in the caller's list.
+Errors if `id` is in neither of the caller's lists.
 
 ### `complete_todo`
 
@@ -123,9 +140,9 @@ Errors if `id` is not in the caller's list.
 complete_todo(id: string) → void
 ```
 
-Removes the item from the caller's list. There is no "done" state — completed work simply disappears from the store. If the agent needs to record that something was finished, it belongs in `state.md`, a commit message, or a message to another member.
+Moves the item from the caller's open list to their done list with `stage: "done"` and a `closedAt` time; it leaves the prompt. The same happens on `update_todo` with `stage` `done` or `canceled`; `update_todo` also finds an item in the done list, and an open stage moves it back. If the agent needs to record what was finished, it belongs in `state.md`, a commit message, or a message to another member.
 
-Errors if `id` is not in the caller's list.
+Errors if `id` is not in the caller's open list.
 
 ## Cycle Integration
 

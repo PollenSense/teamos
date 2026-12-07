@@ -80,9 +80,9 @@ Your open todos are already listed in the cycle prompt under "Your TODOs". Every
 
 **Tools:**
 - `list_todos()` — Fetch every open todo (priority order, blocked last). The cycle prompt already includes your todos; call this when you want a fresh view after several mutations.
-- `add_todo({ title, priority, description?, notes?, projectCode?, status? })` — Create a new todo at the given priority. Returns `{ id }`.
-- `update_todo(id, { title?, description?, priority?, notes?, projectCode?, status? })` — Partial update. Pass `status: "blocked"` to block, `status: null` to unblock. Use this to demote priorities, record progress in `notes`, or block/unblock.
-- `complete_todo(id)` — Remove a todo from your list. There is no "done" state; completion means deletion. If you need to record what was finished, write it in `state.md` or a message.
+- `add_todo({ title, priority, description?, notes?, projectCode?, status?, stage?, parent?, links? })` — Create a new todo at the given priority. Returns `{ id }`.
+- `update_todo(id, { title?, description?, priority?, notes?, projectCode?, status?, stage?, parent?, links? })` — Partial update. `stage` is the board column (`backlog`, `todo`, `in_progress`, `in_review`, `done`, `canceled`); `links` replaces the whole list of `{ type: blockedBy|blocks|related|duplicate, id }`. Pass `status: "blocked"` to block, `status: null` to unblock. Use this to demote priorities, record progress in `notes`, or block/unblock.
+- `complete_todo(id)` — Mark a todo done: it leaves your open list and your prompt, and moves to your done list (the board shows it for 14 days). If you need to record what was finished, write it in `state.md` or a message.
 
 ## Schedule
 
