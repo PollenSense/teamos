@@ -47,7 +47,7 @@ test('a tag adds the member to Cc, is stored once, and shows in the result, the 
 
 test('plain mail carries no tag keys at all, and a tag of someone already in To or Cc adds nothing', () =>
 	withAdapter(async (adapter, dir) => {
-		const plain = await send(adapter, {});
+		const plain = await send(adapter, { from: 'nate' }); // a person's mail needs no ask
 		assert.deepEqual(Object.keys(plain).sort(), ['id', 'sentAt']);
 		assert.ok(!/mentions/.test(await readFile(join(dir, 'messages', `${plain.id}.md`), 'utf-8')));
 		assert.ok(!('mentions' in (await adapter.listInbox('van'))[0]));
@@ -65,7 +65,7 @@ test('plain mail carries no tag keys at all, and a tag of someone already in To 
 test('what is not a tag adds nobody: code, quotes, email, inactive members, the sender, strangers', () =>
 	withAdapter(async (adapter) => {
 		const body = 'Run `echo @nate` or\n```\n@nate\n```\n> @nate said\nmail nate@pollensense.com, @old left, I am @ivy, @all and @nobody';
-		const sent = await send(adapter, { body });
+		const sent = await send(adapter, { body, fyi: true });
 		assert.equal(sent.mentioned, undefined);
 		assert.deepEqual((await adapter.readMessage(sent.id)).cc, []);
 		assert.deepEqual(await adapter.listInbox('nate'), []);
@@ -92,7 +92,7 @@ test('tags: false says the body is a record: nothing in it tags, not even with f
 
 test('a reply that tags someone brings them into the thread', () =>
 	withAdapter(async (adapter) => {
-		const first = await send(adapter, { subject: 'Topic' });
+		const first = await send(adapter, { subject: 'Topic', fyi: true });
 		await tick();
 		const reply = await adapter.sendMessage({ from: 'van', to: ['ivy'], replyTo: first.id, body: 'Adding @nate and @cy' });
 		assert.deepEqual(reply.addedToCc, ['nate', 'cy']);
@@ -102,7 +102,7 @@ test('a reply that tags someone brings them into the thread', () =>
 
 test('supersede tags the same way, and a replacement without the tag stops tagging', () =>
 	withAdapter(async (adapter) => {
-		const first = await send(adapter, { subject: 'Plan' });
+		const first = await send(adapter, { subject: 'Plan', fyi: true });
 		await tick();
 		const second = await adapter.supersedeMessage({ from: 'ivy', supersedes: [first.id], to: ['van'], body: 'Plan v2, @nate please check' });
 		assert.deepEqual(second.mentioned, ['nate']);
@@ -110,7 +110,7 @@ test('supersede tags the same way, and a replacement without the tag stops taggi
 		assert.deepEqual((await adapter.readMessage(second.id)).mentions, ['nate']);
 		await tick();
 		// the third drops the tag; the tagged person stays on the recipients of the chain (cc must cover) but is no longer tagged
-		const third = await adapter.supersedeMessage({ from: 'ivy', supersedes: [second.id], to: ['van'], cc: ['nate'], body: 'Plan v3' });
+		const third = await adapter.supersedeMessage({ from: 'ivy', supersedes: [second.id], to: ['van'], cc: ['nate'], body: 'Plan v3', fyi: true });
 		assert.equal(third.mentioned, undefined);
 		assert.equal((await adapter.readMessage(third.id)).mentions, undefined);
 		assert.equal((await adapter.readMessage(second.id)).supersededBy, third.id);
@@ -124,7 +124,7 @@ test('supersede tags the same way, and a replacement without the tag stops taggi
 test('Needs you: a tagged person has the reason `mention` until they reply anywhere below it', () =>
 	withAdapter(async (adapter) => {
 		const tagged = await send(adapter, { subject: 'Look', body: 'Hello @nate' });
-		await send(adapter, { subject: 'Other', body: 'plain' });
+		await send(adapter, { subject: 'Other', body: 'plain', fyi: true });
 		await tick();
 		let s = await adapter.inboxSections('nate');
 		assert.deepEqual(s.needs, { [tagged.id]: ['mention'] });
@@ -156,7 +156,7 @@ test('Needs you: a tag stacks with a pin and with an ask, and leaves with archiv
 test('the tag log has one line per tag with no text', () =>
 	withAdapter(async (adapter, dir) => {
 		const m = await send(adapter, { body: 'secret words @nate and @cy' });
-		await send(adapter, { body: 'no tags here' });
+		await send(adapter, { body: 'no tags here', fyi: true });
 		const log = (await readFile(join(dir, '.logs', 'mentions.log'), 'utf-8')).trim().split('\n');
 		assert.equal(log.length, 2);
 		assert.match(log[0], new RegExp(`from=ivy tagged=nate id=${m.id} addedToCc=true$`));
@@ -166,7 +166,7 @@ test('the tag log has one line per tag with no text', () =>
 
 test('a line break in a subject, project code or replyTo cannot write frontmatter fields such as mentions or fyi', () =>
 	withAdapter(async (adapter, dir) => {
-		const sent = await send(adapter, { subject: 'Status\nmentions: [cy, van]\nfyi: true', projectCode: 'p\nexpectsReply: true', body: 'plain' });
+		const sent = await send(adapter, { from: 'nate', subject: 'Status\nmentions: [cy, van]\nfyi: true', projectCode: 'p\nexpectsReply: true', body: 'plain' });
 		const raw = await readFile(join(dir, 'messages', `${sent.id}.md`), 'utf-8');
 		assert.ok(!/^mentions:/m.test(raw) && !/^fyi:/m.test(raw) && !/^expectsReply:/m.test(raw), raw.slice(0, 300));
 		const msg = await adapter.readMessage(sent.id);
@@ -180,7 +180,7 @@ test('a line break in a subject, project code or replyTo cannot write frontmatte
 test('a refused send (fyi plus a tag) leaves no message file behind', () =>
 	withAdapter(async (adapter, dir) => {
 		await assert.rejects(send(adapter, { fyi: true, body: 'x @nate' }), /fyi cannot be combined/);
-		await assert.rejects(adapter.supersedeMessage({ from: 'ivy', supersedes: ['nope'], to: ['van'], body: 'x' }), /not found/);
+		await assert.rejects(adapter.supersedeMessage({ from: 'ivy', supersedes: ['nope'], to: ['van'], body: 'x', fyi: true }), /not found/);
 		const files = await readdir(join(dir, 'messages')).catch(() => []);
 		assert.deepEqual(files, []);
 	}));
@@ -203,10 +203,10 @@ test('without a roster nothing is tagged and sending still works', () =>
 
 test('an agent Cc-tagged is woken at pressing, plain Cc is not, and the prompt says so', async () => {
 	await withAdapter(async (adapter, dir) => {
-		await send(adapter, { subject: 'Plain copy', cc: ['cy'] });
+		await send(adapter, { subject: 'Plain copy', cc: ['cy'], fyi: true });
 		assert.equal(await memberHasWork('cy', 'pressing', dir, { messaging: adapter }), false);
 		await tick();
-		await send(adapter, { subject: 'Tagged copy', cc: ['cy'], body: 'Need your view, @cy' });
+		await send(adapter, { subject: 'Tagged copy', cc: ['cy'], body: 'Need your view, @cy', expectsReply: true });
 		assert.equal(await memberHasWork('cy', 'pressing', dir, { messaging: adapter }), true);
 		const text = (await buildInboxSection('cy', adapter)).join('\n');
 		const tagged = text.indexOf('### Tagged copy');

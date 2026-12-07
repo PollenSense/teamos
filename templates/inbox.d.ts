@@ -11,11 +11,45 @@ import type { Effort } from './effort';
  */
 
 /**
+
  * Effort for the recipient cycle that handles a message. Only a human sender may set it; the
  * adapter refuses it from an agent.
  */
 export interface EffortArgs {
 	effort?: Effort;
+}
+
+/**
+ * What a message to a human member wants from them.
+ *
+ * A new thread (no `replyTo`) with a human in `to`/`cc` must carry one; a
+ * reply needs none. Messages from before this rule have none and read as
+ * untagged.
+ *   - `decide` — something is needed from them (question cards,
+ *     `expectsReply: true` or `ask: "decide"`). It waits for an answer:
+ *     nothing goes ahead on silence (PollenSense).
+ *   - `fyi` — nothing needed. Delivered to the inbox's FYI section.
+ */
+export type Ask = 'decide' | 'fyi';
+
+/** Ask fields a sender may set on `send_message` and `supersede_message`. */
+export interface AskArgs {
+	ask?: Ask;
+	/** decide only, optional: one line saying what would happen on no answer. Stored as context, never acted on. */
+	default?: string;
+	/** decide only, optional: an ISO date (a bare date runs to the end of that day, UTC). Stored as context, never acted on. */
+	defaultBy?: string;
+}
+
+/** Ask state on a stored message. `resolvedBy` / `resolvedAt` / `resolution` are written by the adapter. */
+export interface AskState extends AskArgs {
+	/** Legacy mail only: the decide a sender closed by applying its default. Sending `resolves` is refused (PollenSense). */
+	resolves?: string;
+	/** decide: the message that closed it, the human's reply (or, on legacy mail, the sender's `resolves`). */
+	resolvedBy?: string;
+	resolvedAt?: string;
+	/** `answered` for a reply; `default-applied` appears only on legacy mail. */
+	resolution?: 'answered' | 'default-applied';
 }
 
 /**
@@ -26,7 +60,7 @@ export interface EffortArgs {
  * a thread. `to` and `cc` deliver identically; the distinction is only
  * how the recipient perceives their involvement.
  */
-export interface Message extends EffortArgs {
+export interface Message extends EffortArgs, AskState {
 	id: string; // opaque — never parse or construct
 	from: string; // sender member name
 	to: string[]; // primary recipients
@@ -58,7 +92,7 @@ export interface Message extends EffortArgs {
  * Inbox/archives listings collapse a predecessor when its consolidated
  * version is reachable in the same mailbox; sent listings do not collapse.
  */
-export interface MessageSummary extends EffortArgs {
+export interface MessageSummary extends EffortArgs, Omit<AskState, 'resolvedAt'> {
 	id: string;
 	from: string;
 	to: string[];
@@ -74,7 +108,7 @@ export interface MessageSummary extends EffortArgs {
 /**
  * Arguments to `send_message`. Returns `{ id, sentAt }`.
  */
-export interface SendMessageArgs extends EffortArgs {
+export interface SendMessageArgs extends EffortArgs, AskArgs {
 	to: string[];
 	body: string;
 	subject?: string; // required on new threads; optional on replies
@@ -94,7 +128,7 @@ export interface SendMessageArgs extends EffortArgs {
  *     out of their inbox (typically archived); they receive the new message
  *     normally and can re-read.
  */
-export interface SupersedeMessageArgs extends EffortArgs {
+export interface SupersedeMessageArgs extends EffortArgs, AskArgs {
 	supersedes: string[];
 	to: string[];
 	body: string;

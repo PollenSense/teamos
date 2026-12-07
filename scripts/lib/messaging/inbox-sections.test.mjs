@@ -28,7 +28,7 @@ const tick = () => new Promise((r) => setTimeout(r, 3)); // message ids and time
 
 test('marks survive the file, show in listings, and old mail has none', () =>
 	withAdapter(async (adapter, dir) => {
-		const plain = await send(adapter, { subject: 'plain' });
+		const plain = await send(adapter, { from: 'nate', subject: 'plain' });
 		const info = await send(adapter, { subject: 'info', fyi: true });
 		const askMsg = await send(adapter, { subject: 'ask', expectsReply: true });
 		const raw = await readFile(join(dir, 'messages', `${askMsg.id}.md`), 'utf-8');
@@ -68,7 +68,7 @@ test('a superseded message keeps its marks, and the replacement can carry its ow
 test('sections: expectsReply needs the To recipient until they reply in the thread', () =>
 	withAdapter(async (adapter) => {
 		const ask = await send(adapter, { subject: 'ask', expectsReply: true, cc: ['nate'] });
-		await send(adapter, { subject: 'plain' });
+		await send(adapter, { from: 'nate', subject: 'plain' });
 		await tick();
 		let s = await adapter.inboxSections('van');
 		assert.deepEqual(s.needs, { [ask.id]: ['reply'] });
@@ -99,7 +99,7 @@ test('sections: an open card counts for the member it waits on, also after they 
 			questions: [{ text: 'Which?', options: ['A', 'B'], recommend: 1 }],
 			cc: ['nate'],
 		});
-		await send(adapter, { subject: 'other' });
+		await send(adapter, { from: 'nate', subject: 'other' });
 		let s = await adapter.inboxSections('van');
 		assert.deepEqual(s.needs, { [card.id]: ['card'] });
 		await adapter.archiveMessage('van', card.id);
@@ -119,7 +119,7 @@ test('sections: an open card counts for the member it waits on, also after they 
 
 test('pins: stored per member, shown as a reason, cleared by archive and delete, refused outside the inbox', () =>
 	withAdapter(async (adapter, dir) => {
-		const a = await send(adapter, { subject: 'a' });
+		const a = await send(adapter, { from: 'nate', subject: 'a' });
 		const b = await send(adapter, { subject: 'b', fyi: true });
 		await adapter.pinMessage('van', b.id);
 		await adapter.pinMessage('van', b.id); // twice is the same
@@ -146,7 +146,7 @@ test('pins: stored per member, shown as a reason, cleared by archive and delete,
 
 test('a damaged or odd inbox-state.json reads as no pins instead of throwing', () =>
 	withAdapter(async (adapter, dir) => {
-		const m = await send(adapter, { subject: 'a' });
+		const m = await send(adapter, { from: 'nate', subject: 'a' });
 		const path = inboxStatePath(dir, 'van');
 		for (const content of ['{not json', '[]', '{"pinned": [1,2]}', '{"pinned": {"x": 5}}', 'null']) {
 			await writeFile(path, content, 'utf-8');
@@ -209,7 +209,7 @@ test('inboxSections takes folded questions from the caller, so many members cost
 
 test('an unreadable inbox-state.json is kept as .bad when the next pin replaces it', () =>
 	withAdapter(async (adapter, dir) => {
-		const m = await send(adapter, { subject: 'a' });
+		const m = await send(adapter, { from: 'nate', subject: 'a' });
 		const path = inboxStatePath(dir, 'van');
 		await writeFile(path, '{"pinned": {"x": "2026-01-01T00:00:00Z"', 'utf-8'); // truncated
 		assert.deepEqual((await adapter.inboxSections('van')).needs, {}, 'reads as no pins');
@@ -220,9 +220,9 @@ test('an unreadable inbox-state.json is kept as .bad when the next pin replaces 
 
 test('superseding a pinned message clears the pin with it', () =>
 	withAdapter(async (adapter, dir) => {
-		const first = await send(adapter, { subject: 'a' });
+		const first = await send(adapter, { subject: 'a', fyi: true });
 		await adapter.pinMessage('van', first.id);
 		await tick();
-		await adapter.supersedeMessage({ from: 'ivy', supersedes: [first.id], to: ['van'], body: 'better' });
+		await adapter.supersedeMessage({ from: 'ivy', supersedes: [first.id], to: ['van'], body: 'better', fyi: true });
 		assert.deepEqual(JSON.parse(await readFile(inboxStatePath(dir, 'van'), 'utf-8')).pinned, {});
 	}));

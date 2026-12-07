@@ -249,6 +249,11 @@ const MARK_PROPS = {
 		description:
 			'You need a written answer that is not a choice between options (a choice is a `questions` card). Stays in the recipients\' "Needs you" until they reply in the thread. Cannot be combined with `fyi`.',
 	},
+	urgent: {
+		type: 'boolean',
+		description:
+			'Deliver an ask to a person even while they are away (PollenSense). Only for an outage, an exposed credential or a deadline within days. Without it, an ask to an away person is held and delivered when they come back; the result lists them under `held`. If a person comes back as `held`, park the item until they return rather than resending it as urgent.',
+	},
 };
 
 const ANSWERS_SCHEMA = {
@@ -304,7 +309,7 @@ const BASE_TOOLS = [
 	{
 		name: 'send_message',
 		description:
-			'Send a message to one or more team members. Behaves like email: targets multiple parties, carries a subject, can reference a preceding message via replyTo. Cost scales with length × recipients — keep messages tight, especially on broad threads. Before composing to a recipient set you have already messaged this cycle, call list_sent({ to: [...] }) and prefer supersede_message to consolidate over stacking another message on the same topic.',
+			'Send a message to one or more team members. Behaves like email: targets multiple parties, carries a subject, can reference a preceding message via replyTo. Cost scales with length × recipients — keep messages tight, especially on broad threads. Before composing to a recipient set you have already messaged this cycle, call list_sent({ to: [...] }) and prefer supersede_message to consolidate over stacking another message on the same topic. A new thread to a human member must say what it wants: a decide (question cards, expectsReply: true, or ask: "decide") or an fyi (fyi: true or ask: "fyi"); see teamos/docs/messages.md.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -331,6 +336,21 @@ const BASE_TOOLS = [
 				questions: QUESTIONS_SCHEMA,
 				answers: ANSWERS_SCHEMA,
 				...MARK_PROPS,
+				ask: {
+					type: 'string',
+					enum: ['decide', 'fyi'],
+					description:
+						'What a message to a human member wants from them, as an alternative to the marks. A new thread (no replyTo) with a human in to/cc, or a reply adding a human who was not on the parent, must be a decide or an fyi; question cards, expectsReply: true or an @tag of a person already make it a decide, and fyi: true makes it an fyi. An explicit ask must agree with those marks and sets the matching one. "decide": you need something from them; it waits for their answer (nothing goes ahead on silence). "fyi": nothing is needed; it lands in the FYI section of their inbox. Send fyi sparingly.',
+				},
+				default: {
+					type: 'string',
+					description: 'Optional, decide only: one line saying what you would do if the human does not answer. Stored but not acted on: nothing goes ahead on silence here.',
+				},
+				defaultBy: {
+					type: 'string',
+					description:
+						'Optional, decide only: ISO date (e.g. "2026-11-20") by which an answer would help. Stored but not acted on: the question stays open until a person answers it.',
+				},
 			},
 			required: ['to', 'body'],
 		},
@@ -374,6 +394,21 @@ const BASE_TOOLS = [
 				},
 				questions: QUESTIONS_SCHEMA,
 				...MARK_PROPS,
+				ask: {
+					type: 'string',
+					enum: ['decide', 'fyi'],
+					description:
+						'What a message to a human member wants from them, as an alternative to the marks. A new thread (no replyTo) with a human in to/cc, or a reply adding a human who was not on the parent, must be a decide or an fyi; question cards, expectsReply: true or an @tag of a person already make it a decide, and fyi: true makes it an fyi. An explicit ask must agree with those marks and sets the matching one. "decide": you need something from them; it waits for their answer (nothing goes ahead on silence). "fyi": nothing is needed; it lands in the FYI section of their inbox. Send fyi sparingly.',
+				},
+				default: {
+					type: 'string',
+					description: 'Optional, decide only: one line saying what you would do if the human does not answer. Stored but not acted on: nothing goes ahead on silence here.',
+				},
+				defaultBy: {
+					type: 'string',
+					description:
+						'Optional, decide only: ISO date (e.g. "2026-11-20") by which an answer would help. Stored but not acted on: the question stays open until a person answers it.',
+				},
 			},
 			required: ['supersedes', 'to', 'body'],
 		},
@@ -780,8 +815,8 @@ async function handleToolCall(name, args) {
 	await checkIdentity(name, args);
 	switch (name) {
 		case 'send_message': {
-			const { to, subject, body, cc, replyTo, projectCode, questions, answers, fyi, expectsReply, effort } = args;
-			const { id, sentAt, questionsAppended, mentioned, addedToCc } = await adapter.sendMessage({
+			const { to, subject, body, cc, replyTo, projectCode, questions, answers, fyi, expectsReply, urgent, effort, ask, defaultBy } = args;
+			const { id, sentAt, questionsAppended, mentioned, addedToCc, held } = await adapter.sendMessage({
 				from: resolveMember(args),
 				to,
 				cc,
@@ -789,12 +824,16 @@ async function handleToolCall(name, args) {
 				body,
 				replyTo,
 				projectCode,
+				ask,
+				default: args.default,
+				defaultBy,
 				effort,
 				attachments: attachmentItems(args),
 				questions,
 				answers,
 				fyi,
 				expectsReply,
+				urgent,
 			});
 			return textResult({
 				id,
@@ -803,6 +842,7 @@ async function handleToolCall(name, args) {
 				cc: [...(cc ?? []), ...(addedToCc ?? [])],
 				...(mentioned ? { mentioned } : {}),
 				...(addedToCc ? { addedToCc } : {}),
+				...(held ? { held } : {}),
 				...(questionsAppended
 					? { note: 'The body did not contain every question, so a numbered "Questions" block was appended.' }
 					: {}),
@@ -810,7 +850,7 @@ async function handleToolCall(name, args) {
 		}
 
 		case 'supersede_message': {
-			const { supersedes, to, subject, body, cc, replyTo, projectCode, questions, fyi, expectsReply, effort } = args;
+			const { supersedes, to, subject, body, cc, replyTo, projectCode, questions, fyi, expectsReply, urgent, effort, ask, defaultBy } = args;
 			const result = await adapter.supersedeMessage({
 				from: resolveMember(args),
 				supersedes,
@@ -825,6 +865,10 @@ async function handleToolCall(name, args) {
 				questions,
 				fyi,
 				expectsReply,
+				urgent,
+				ask,
+				default: args.default,
+				defaultBy,
 			});
 			return textResult(result);
 		}
