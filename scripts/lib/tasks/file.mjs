@@ -193,11 +193,22 @@ export class FileTasksAdapter {
 			const doneRead = await this._readStrict(donePath);
 			const open = openRead.items;
 			const done = doneRead.items;
-			const before = { open: JSON.stringify(open), done: JSON.stringify(done) };
+			const before = {
+				open: JSON.stringify(open),
+				done: JSON.stringify(done),
+				openIds: new Set(open.map((i) => i.id)),
+				doneIds: new Set(done.map((i) => i.id)),
+			};
 			const result = await fn({ open, done });
 			// Ids backfilled by the read count as a change: they are saved so later calls see the same ids.
-			if (openRead.mutated || JSON.stringify(open) !== before.open) await this._write(openPath, open);
-			if (doneRead.mutated || JSON.stringify(done) !== before.done) await this._write(donePath, done);
+			const writes = [];
+			if (openRead.mutated || JSON.stringify(open) !== before.open) writes.push([openPath, open, before.openIds]);
+			if (doneRead.mutated || JSON.stringify(done) !== before.done) writes.push([donePath, done, before.doneIds]);
+			// The list a task moves INTO is written first: if the second write fails, the task is in both files
+			// (recoverable), never in neither.
+			const gained = ([, items, oldIds]) => items.some((i) => !oldIds.has(i.id));
+			writes.sort((a, b) => Number(gained(b)) - Number(gained(a)));
+			for (const [path, items] of writes) await this._write(path, items);
 			return result;
 		});
 	}

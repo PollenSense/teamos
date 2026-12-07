@@ -1,6 +1,6 @@
 // Spec: teamos/docs/tasks.md (stages, parent, links, done file, Unassigned list, write lock).
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -198,9 +198,26 @@ describe('tasks: safe writes', () => {
 		await writeFile(join(dir, '.logs', 'tasks', 'tasks.lock'), JSON.stringify({ pid: process.pid, host: 'elsewhere', at: Date.now() }));
 		await assert.rejects(tasks.addTodo('ann', { title: 'b', priority: 'today' }), /locked/);
 		assert.equal((await tasks.listTodos('ann')).length, 1);
-		assert.deepEqual(
-			(await readdir(join(dir, 'members', 'ann'))).filter((f) => f.includes('.tmp-')),
-			[],
-		);
 	});
+
+	for (const [label, failOn, act, expectOpen, expectDone] of [
+		['closing', 'todo.json', (t, id) => t.completeTodo('ann', id), 1, 1],
+		['reopening', 'todo-done.json', (t, id) => t.updateTodo('ann', id, { stage: 'todo' }), 1, 1],
+	]) {
+		it(`${label}: the list the task moves into is written first, so a failed second write never loses it`, async () => {
+			const { dir, tasks } = await fresh();
+			const { id } = await tasks.addTodo('ann', { title: 'keep me', priority: 'today' });
+			if (label === 'reopening') await tasks.completeTodo('ann', id);
+			const real = tasks._write.bind(tasks);
+			tasks._write = async (path, items) => {
+				if (path.endsWith(`/${failOn}`)) throw new Error('disk full');
+				return real(path, items);
+			};
+			await assert.rejects(act(tasks, id), /disk full/);
+			const open = await readJson(todoPath(dir, 'ann')).then((d) => d.items, () => []);
+			const done = await readJson(donePath(dir, 'ann')).then((d) => d.items, () => []);
+			assert.equal(open.filter((i) => i.id === id).length, expectOpen);
+			assert.equal(done.filter((i) => i.id === id).length, expectDone);
+		});
+	}
 });

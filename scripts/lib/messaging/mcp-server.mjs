@@ -505,7 +505,7 @@ const BASE_TOOLS = [
 				status: { type: 'string', enum: ['blocked'], description: 'Rare — usually added unblocked and blocked later' },
 				stage: {
 					type: 'string',
-					enum: ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'canceled'],
+					enum: ['backlog', 'todo', 'in_progress', 'in_review'],
 					description: 'Board stage for the new task: backlog, todo (the default), in_progress or in_review',
 				},
 				parent: { type: ['string', 'null'], description: 'Id of the parent task; null clears it' },
