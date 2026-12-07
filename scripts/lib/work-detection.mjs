@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { cycleEffort, highestEffort, memberSettings } from './effort.mjs';
 import { hasUnseenMemos } from './memos.mjs';
 import { PRIORITY_ORDER } from './scheduler.mjs';
+import { wakesMember } from './tasks/file.mjs';
 import { pathExists } from './util.mjs';
 
 // ─── Member discovery ──────────────────────────────────────────────────────────
@@ -66,7 +67,7 @@ export async function memberHasWork(memberName, priority, teamDir, adapters = {}
 		if (await pathExists(todoPath)) {
 			try {
 				const todos = JSON.parse(await readFile(todoPath, 'utf-8'));
-				if (todos.items.some((t) => t.status !== 'blocked' && PRIORITY_ORDER.indexOf(t.priority) <= priorityIdx))
+				if (todos.items.some((t) => wakesMember(t) && PRIORITY_ORDER.indexOf(t.priority) <= priorityIdx))
 					return true;
 			} catch {
 				/* ignore */
@@ -116,7 +117,7 @@ export async function cycleWorkItems(memberName, priority, teamDir, adapters = {
 	}
 	if (adapters.tasks) {
 		for (const t of await adapters.tasks.listTodos(memberName)) {
-			if (t.status !== 'blocked' && within(t.priority)) items.push({ source: `todo "${t.title}"`, effort: t.effort });
+			if (wakesMember(t) && within(t.priority)) items.push({ source: `todo "${t.title}"`, effort: t.effort });
 		}
 	}
 	if (adapters.schedule) {

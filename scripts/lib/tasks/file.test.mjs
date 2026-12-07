@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { FileTasksAdapter, UNASSIGNED } from './file.mjs';
+import { FileTasksAdapter, UNASSIGNED, wakesMember } from './file.mjs';
 
 let root;
 before(async () => {
@@ -136,6 +136,22 @@ describe('tasks: done file (complete = done, kept beside the open list)', () => 
 			['b', 'a'],
 		);
 		assert.equal(await tasks.hasActionableTodos('ann', 'pressing'), false);
+	});
+});
+
+describe('tasks: wake rule (docs/tasks.md: only todo and in_progress count as work)', () => {
+	it('backlog and in_review tasks do not wake the owner; todo, no stage and in_progress do', async () => {
+		const { tasks } = await fresh();
+		const b = await tasks.addTodo('ann', { title: 'b', priority: 'pressing', stage: 'backlog' });
+		await tasks.addTodo('ann', { title: 'r', priority: 'pressing', stage: 'in_review' });
+		assert.equal(await tasks.hasActionableTodos('ann', 'pressing'), false);
+		assert.equal(wakesMember({ status: undefined }), true);
+		assert.equal(wakesMember({ stage: 'in_progress' }), true);
+		assert.equal(wakesMember({ stage: 'todo', status: 'blocked' }), false);
+		await tasks.updateTodo('ann', b.id, { stage: 'todo' });
+		assert.equal(await tasks.hasActionableTodos('ann', 'pressing'), true);
+		await tasks.updateTodo('ann', b.id, { stage: 'in_progress' });
+		assert.equal(await tasks.hasActionableTodos('ann', 'pressing'), true);
 	});
 });
 

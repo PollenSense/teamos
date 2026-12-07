@@ -31,6 +31,13 @@ export const UNASSIGNED = '_unassigned';
 export const STAGES = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'canceled'];
 export const OPEN_STAGES = ['backlog', 'todo', 'in_progress', 'in_review'];
 export const CLOSED_STAGES = ['done', 'canceled'];
+/** Stages that count as work for the runner. Backlog and in_review tasks wait without waking anyone. */
+export const WAKE_STAGES = ['todo', 'in_progress'];
+
+/** True when an item counts as work: not blocked, and in `todo` (or no stage) or `in_progress`. */
+export function wakesMember(item) {
+	return item.status !== 'blocked' && WAKE_STAGES.includes(item.stage ?? 'todo');
+}
 
 /** Relation types a link may carry, as in the Linear copy. */
 export const LINK_TYPES = ['blockedBy', 'blocks', 'related', 'duplicate'];
@@ -368,6 +375,6 @@ export class FileTasksAdapter {
 		const items = await this._readItems(member);
 		const ceiling = PRIORITY_ORDER.indexOf(priority);
 		if (ceiling < 0) return false;
-		return items.some((i) => i.status !== 'blocked' && PRIORITY_ORDER.indexOf(i.priority) <= ceiling);
+		return items.some((i) => wakesMember(i) && PRIORITY_ORDER.indexOf(i.priority) <= ceiling);
 	}
 }

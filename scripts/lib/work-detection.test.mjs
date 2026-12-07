@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { buildInboxSection } from './cycle.mjs';
 import { FileMessagingAdapter } from './messaging/file.mjs';
 import { FileScheduleAdapter } from './schedule/file.mjs';
-import { ensureDailyCheckinEvents, memberHasWork } from './work-detection.mjs';
+import { FileTasksAdapter } from './tasks/file.mjs';
+import { cycleWorkItems, ensureDailyCheckinEvents, memberHasWork } from './work-detection.mjs';
 
 async function withTeam(fn) {
 	const dir = await mkdtemp(join(tmpdir(), 'teamos-work-'));
@@ -66,5 +67,20 @@ test('inbox prompt lists To-addressed mail before Cc-only mail', async () => {
 		const ccHeading = text.indexOf("Cc'd to you (1)");
 		const copied = text.indexOf('### Copied');
 		assert.ok(direct >= 0 && ccHeading > direct && copied > ccHeading, text);
+	});
+});
+
+test('backlog and in_review todos are not work; todo and in_progress are (adapter, file fallback, cycle items)', async () => {
+	await withTeam(async (dir) => {
+		const tasks = new FileTasksAdapter(dir);
+		await tasks.addTodo('bob', { title: 'later idea', priority: 'pressing', stage: 'backlog' });
+		await tasks.addTodo('bob', { title: 'waiting review', priority: 'pressing', stage: 'in_review' });
+		assert.equal(await memberHasWork('bob', 'later', dir, { tasks }), false);
+		assert.equal(await memberHasWork('bob', 'later', dir, {}), false);
+		assert.deepEqual(await cycleWorkItems('bob', 'later', dir, { tasks }), []);
+		await tasks.addTodo('bob', { title: 'doing', priority: 'today', stage: 'in_progress' });
+		assert.equal(await memberHasWork('bob', 'today', dir, { tasks }), true);
+		assert.equal(await memberHasWork('bob', 'today', dir, {}), true);
+		assert.deepEqual((await cycleWorkItems('bob', 'today', dir, { tasks })).map((i) => i.source), ['todo "doing"']);
 	});
 });

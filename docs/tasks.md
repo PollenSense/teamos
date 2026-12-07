@@ -27,7 +27,7 @@ team/
 └── .logs/tasks/tasks.lock     # write lock (local, not synced)
 ```
 
-`stage` does not change scheduling: an open task that is not `blocked` counts as work whatever its stage (only `status: "blocked"` holds a task back). The Unassigned list is for the board and its API; the MCP tools act only on the caller's own list, so agents cannot reach it. The done file is not pruned; the board shows its last 14 days.
+Only a task in `todo` (or with no stage) or `in_progress` that is not `blocked` counts as work and wakes its owner; a `backlog` or `in_review` task waits on the list without waking anyone, like a blocked one. The Unassigned list is for the board and its API; the MCP tools act only on the caller's own list, so agents cannot reach it. The done file is not pruned; the board shows its last 14 days.
 
 Every write takes the lock, reads the file strictly (a file that is not valid JSON is an error, never treated as empty), and writes to a temporary name before renaming it into place.
 
