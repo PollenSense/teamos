@@ -148,6 +148,8 @@ describe('tasks: wake rule (docs/tasks.md: only todo and in_progress count as wo
 		assert.equal(wakesMember({ status: undefined }), true);
 		assert.equal(wakesMember({ stage: 'in_progress' }), true);
 		assert.equal(wakesMember({ stage: 'todo', status: 'blocked' }), false);
+		assert.equal(wakesMember({ stage: 'In Progress' }), true); // unknown stage reads as todo
+		assert.equal(wakesMember({ stage: 'in_progress', status: 'blocked' }), false);
 		await tasks.updateTodo('ann', b.id, { stage: 'todo' });
 		assert.equal(await tasks.hasActionableTodos('ann', 'pressing'), true);
 		await tasks.updateTodo('ann', b.id, { stage: 'in_progress' });

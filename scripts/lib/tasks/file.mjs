@@ -34,9 +34,10 @@ export const CLOSED_STAGES = ['done', 'canceled'];
 /** Stages that count as work for the runner. Backlog and in_review tasks wait without waking anyone. */
 export const WAKE_STAGES = ['todo', 'in_progress'];
 
-/** True when an item counts as work: not blocked, and in `todo` (or no stage) or `in_progress`. */
+/** True when an item counts as work: not blocked, and in `todo` (or no or an unknown stage) or `in_progress`. */
 export function wakesMember(item) {
-	return item.status !== 'blocked' && WAKE_STAGES.includes(item.stage ?? 'todo');
+	const stage = STAGES.includes(item.stage) ? item.stage : 'todo'; // unknown stage = todo, as sanitizeItem reads it
+	return item.status !== 'blocked' && WAKE_STAGES.includes(stage);
 }
 
 /** Relation types a link may carry, as in the Linear copy. */
