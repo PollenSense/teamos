@@ -490,21 +490,64 @@ function parseFrontmatter(content: string): { meta: Record<string, unknown>; bod
 	const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
 	if (!match) return { meta: {}, body: content };
 	const meta: Record<string, unknown> = {};
-	for (const line of match[1].split('\n')) {
+	const lines = match[1].split(/\r?\n/);
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		// A top-level key with an empty value followed by `  - x` lines is a YAML block list (PollenSense: the
+		// profiles write `roles:` this way; reading it as '' made the profile editor save `roles: []`).
+		const block = line.match(/^([^\s:][^:]*):\s*$/);
+		if (block && /^\s+-\s/.test(lines[i + 1] ?? '')) {
+			const items: string[] = [];
+			while (/^\s+-\s/.test(lines[i + 1] ?? '')) items.push(lines[++i].replace(/^\s+-\s+/, '').trim().replace(/^["']|["']$/g, ''));
+			meta[block[1].trim()] = items;
+			continue;
+		}
 		const idx = line.indexOf(':');
 		if (idx === -1) continue;
 		const key = line.slice(0, idx).trim();
 		let val: unknown = line.slice(idx + 1).trim();
 		if (val === 'true') val = true;
 		else if (val === 'false') val = false;
-		else if (typeof val === 'string' && val.startsWith('[') && val.endsWith(']'))
-			val = val
-				.slice(1, -1)
-				.split(',')
-				.map((s) => s.trim().replace(/^["']|["']$/g, ''));
+		else if (typeof val === 'string' && val.startsWith('[') && val.endsWith(']')) val = parseInlineList(val.slice(1, -1));
 		meta[key] = val;
 	}
 	return { meta, body: match[2].trim() };
+}
+
+/**
+ * The inside of an inline list `[a, "b, c", 'd']`, read the way serializeRoles writes it (CodeRabbit #30): `[]` is an
+ * empty list, a quoted item keeps its commas and spaces, `\"` inside double quotes is a quote.
+ */
+export function parseInlineList(inner: string): string[] {
+	const items: string[] = [];
+	let i = 0;
+	const n = inner.length;
+	const skipSpace = () => {
+		while (i < n && /\s/.test(inner[i])) i++;
+	};
+	skipSpace();
+	if (i === n) return items;
+	for (;;) {
+		skipSpace();
+		let item = '';
+		const quote = inner[i] === '"' || inner[i] === "'" ? inner[i] : null;
+		if (quote) {
+			i++;
+			while (i < n && inner[i] !== quote) {
+				if (quote === '"' && inner[i] === '\\' && i + 1 < n) i++;
+				item += inner[i++];
+			}
+			i++; // closing quote
+			while (i < n && inner[i] !== ',') i++;
+		} else {
+			while (i < n && inner[i] !== ',') item += inner[i++];
+			item = item.trim();
+		}
+		items.push(item);
+		if (i >= n) break;
+		i++; // the comma
+	}
+	return items;
 }
 
 async function readJson(path: string, fallback: unknown = null): Promise<any> {
@@ -561,8 +604,10 @@ interface ProfileFields {
 	roles?: string[];
 }
 
-function serializeRoles(roles: string[]): string {
-	const escaped = roles.map((r) => (r.includes(',') || r.includes(' ') ? `"${r.replace(/"/g, '\\"')}"` : r));
+export function serializeRoles(roles: string[]): string {
+	// Quote anything parseInlineList would otherwise read differently: commas, spaces, a backslash, a leading quote.
+	const quoted = (r: string) => /[,\s\\]/.test(r) || /^["']/.test(r) || r === '';
+	const escaped = roles.map((r) => (quoted(r) ? `"${r.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : r));
 	return `[${escaped.join(', ')}]`;
 }
 
@@ -589,9 +634,11 @@ function updateFrontmatterFields(content: string, patch: ProfileFields & { body?
 	const body = patch.body !== undefined ? patch.body : match[2];
 
 	const setField = (key: string, value: string) => {
-		const re = new RegExp(`^(${key}):.*$`, 'm');
+		// The key line plus any `  - x` block-list lines under it (PollenSense: else the old list stays behind the new
+		// inline one). A function replacer, so `$&` in a value is written as typed.
+		const re = new RegExp(`^(${key}):.*(?:\\r?\\n[ \\t]+-.*)*$`, 'm');
 		if (re.test(fm)) {
-			fm = fm.replace(re, `${key}: ${value}`);
+			fm = fm.replace(re, () => `${key}: ${value}`);
 		} else {
 			fm = `${fm}\n${key}: ${value}`;
 		}
@@ -772,6 +819,35 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		if (!target) return false;
 		if (target.type !== 'human') return true;
 		return mayActFor(req, member);
+	}
+
+	/**
+	 * Changes that decide who may do what (PollenSense, member-route guards; inbox rework PR known limit 7): create or
+	 * delete a member, change a member's roles, type or e-mail (roles carry `admin`; the e-mail is what a sign-in
+	 * resolves to). With a locked identity only a member whose roles include `admin`; unlocked keeps the old behaviour.
+	 */
+	async function isAdmin(req: IncomingMessage): Promise<boolean> {
+		const me = await resolveIdentity(req);
+		if (!me.locked) return true;
+		if (!me.name) return false;
+		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+		const self = (manifest.members ?? []).find((m: any) => m.name === me.name);
+		return Array.isArray(self?.roles) && self.roles.includes('admin');
+	}
+
+	/** Does a profile patch change roles, type or e-mail of the member's current entry? The editor sends them every time. */
+	async function profilePatchTouchesAccess(name: string, patch: any): Promise<boolean> {
+		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+		const entry = (manifest.members ?? []).find((m: any) => m.name === name) ?? {};
+		const sorted = (r: unknown) => JSON.stringify(Array.isArray(r) ? r.map(String).sort() : r);
+		if (patch?.roles !== undefined && sorted(patch.roles) !== sorted(entry.roles ?? [])) return true;
+		if (patch?.type !== undefined && patch.type !== (entry.type ?? 'ai')) return true;
+		if (patch?.email !== undefined) {
+			const next = patch.email === null || patch.email === '' ? undefined : String(patch.email).trim().toLowerCase();
+			const now = typeof entry.email === 'string' ? entry.email.trim().toLowerCase() : undefined;
+			if (next !== now) return true;
+		}
+		return false;
 	}
 
 	async function hasTickets(): Promise<boolean> {
@@ -1309,6 +1385,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					}
 
 					if (path === '/api/members' && method === 'POST') {
+						if (!(await isAdmin(req))) return json(res, { error: 'Only an admin may do this.' }, 403);
 						const body = JSON.parse(await readBody(req));
 						return json(res, await createMember(body), 201);
 					}
@@ -1698,13 +1775,27 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						return json(res, await getMemberDetail(decodeURIComponent(match[1])));
 					}
 					if (match && method === 'DELETE') {
+						if (!(await isAdmin(req))) return json(res, { error: 'Only an admin may do this.' }, 403);
 						return json(res, await deleteMember(decodeURIComponent(match[1])));
 					}
 
 					match = path.match(/^\/api\/members\/([^/]+)\/profile$/);
 					if (match && method === 'PATCH') {
 						const name = decodeURIComponent(match[1]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						const body = JSON.parse(await readBody(req));
+						// Types first (CodeRabbit #30): a non-string would reach the file as text and skip the line-break check.
+						const optString = (v: unknown) => v === undefined || typeof v === 'string';
+						if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, { error: 'The profile patch must be an object.' }, 400);
+						if (!optString(body.title) || !optString(body.description) || !optString(body.body)) return json(res, { error: 'title, description and body must be text.' }, 400);
+						if (!(body.email === undefined || body.email === null || typeof body.email === 'string')) return json(res, { error: 'email must be text or null.' }, 400);
+						if (!(body.type === undefined || body.type === 'ai' || body.type === 'human')) return json(res, { error: 'type must be ai or human.' }, 400);
+						if (!(body.active === undefined || typeof body.active === 'boolean')) return json(res, { error: 'active must be true or false.' }, 400);
+						// One-line fields stay one line: a line break would add a frontmatter key (model, effort, roles).
+						const oneLine = [body.title, body.description, body.email, ...(Array.isArray(body.roles) ? body.roles : [])];
+						if (oneLine.some((v) => typeof v === 'string' && /[\r\n]/.test(v))) return json(res, { error: 'Line breaks are not allowed in profile fields.' }, 400);
+						if (body?.roles !== undefined && !(Array.isArray(body.roles) && body.roles.every((r: unknown) => typeof r === 'string'))) return json(res, { error: 'roles must be a list of names.' }, 400);
+						if ((await profilePatchTouchesAccess(name, body)) && !(await isAdmin(req))) return json(res, { error: 'Only an admin may do this.' }, 403);
 						return json(res, await updateMemberProfile(name, body));
 					}
 
@@ -1871,6 +1962,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					match = path.match(/^\/api\/members\/([^/]+)\/state$/);
 					if (match && method === 'PUT') {
 						const name = decodeURIComponent(match[1]);
+						if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						const { state } = JSON.parse(await readBody(req));
 						await writeFile(join(teamDir, 'members', name, 'state.md'), state, 'utf-8');
 						return json(res, { ok: true });
@@ -1884,6 +1976,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 							return json(res, { events });
 						}
 						if (method === 'POST') {
+							if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 							const input = JSON.parse(await readBody(req));
 							const { id } = await scheduleAdapter.addEvent(name, input);
 							return json(res, { id }, 201);
@@ -1894,6 +1987,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					if (match) {
 						const name = decodeURIComponent(match[1]);
 						const id = decodeURIComponent(match[2]);
+						if ((method === 'PATCH' || method === 'DELETE') && !(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
 						if (method === 'PATCH') {
 							const patch = JSON.parse(await readBody(req));
 							await scheduleAdapter.updateEvent(name, id, patch);
