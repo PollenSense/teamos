@@ -45,7 +45,7 @@ let newTodoTitle = $state('');
 let newTodoPriority = $state('today');
 let newTodoEffort = $state<Effort | ''>('');
 
-/** Reread the open list after a change: the adapter sorts it, gives new items their id and moves finished ones out. */
+/** Reread the open list after a change (read through the adapter: sorted, every item with an id, finished ones gone). */
 async function reloadTodos() {
 	if (!detail) return;
 	const fresh = await api.todos(name);
@@ -56,24 +56,40 @@ async function addTodo() {
 	if (!newTodoTitle.trim() || !detail) return;
 	const input: TodoItem = { title: newTodoTitle.trim(), priority: newTodoPriority };
 	if (newTodoEffort) input.effort = newTodoEffort;
-	await api.addTask(name, input);
+	try {
+		await api.addTask(name, input);
+	} catch (err) {
+		alert(`Could not add the task: ${(err as Error).message}`);
+		return;
+	}
 	newTodoTitle = '';
 	newTodoEffort = '';
 	await reloadTodos();
 }
 
-/** × cancels the task (stage canceled): it moves to the done file, kept, never deleted. */
-async function removeTodo(item: TodoItem) {
+/** A refused or failed change (403, a held lock) says why instead of failing silently. */
+async function changeTask(item: TodoItem, stage: 'done' | 'canceled') {
 	if (!detail || !item.id) return;
-	await api.updateTask(name, item.id, { stage: 'canceled' });
+	try {
+		await api.updateTask(name, item.id, { stage });
+	} catch (err) {
+		alert(`Could not change the task: ${(err as Error).message}`);
+	}
 	await reloadTodos();
+}
+
+/**
+ * × cancels the task (stage canceled): it moves to the done file, kept, never deleted. The tab lists open tasks
+ * only, so there is no undo here until the board page (T4); hence the confirm.
+ */
+async function removeTodo(item: TodoItem) {
+	if (!confirm(`Cancel "${item.title}"? It moves to the finished list.`)) return;
+	await changeTask(item, 'canceled');
 }
 
 /** The check marks the task done: it leaves the open list for the done file (the board shows it for 7 days). */
 async function markTodoDone(item: TodoItem) {
-	if (!detail || !item.id) return;
-	await api.updateTask(name, item.id, { stage: 'done' });
-	await reloadTodos();
+	await changeTask(item, 'done');
 }
 
 let newEventTitle = $state('');
@@ -338,7 +354,7 @@ async function deleteMember() {
 				{#each todoGroups as [priority, items]}
 					<div class="todo-group">
 						<h3 class="todo-priority" style:color={priorityColor(priority)}>{priority}</h3>
-						{#each items as item (item.id ?? item.title)}
+						{#each items as item, i (item.id ?? `no-id-${i}`)}
 							<div class="todo-item" class:blocked={item.status === 'blocked'}>
 								<div class="todo-title">
 									<button class="todo-check" onclick={() => markTodoDone(item)} disabled={!item.id} title="Mark done">○</button>

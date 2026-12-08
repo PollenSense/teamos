@@ -404,7 +404,7 @@ export class FileTasksAdapter {
 	/**
 	 * Reassign: move task `id` from `from`'s files to `to`'s, under the one lock, into the same kind of list (an
 	 * open task stays open, a finished one stays finished). `transform(item)` may return a changed copy (the
-	 * dashboard trims long notes for an agent owner). The target files are written before the source files, so a
+	 * dashboard trims long notes for an agent owner; it may be async and runs under the lock). The target files are written before the source files, so a
 	 * failed second write leaves the task in both places, never in neither; a retry then replaces the target copy
 	 * instead of adding another. Returns the moved item.
 	 */
@@ -433,7 +433,7 @@ export class FileTasksAdapter {
 			}
 			if (idx === -1) throw new Error(`move_todo: ${id} is not in ${from}'s todo list`);
 			const current = lists[source][idx];
-			const moved = transform ? transform({ ...current }) : { ...current };
+			const moved = transform ? await transform({ ...current }) : { ...current };
 			const target = source === 'fromOpen' ? 'toOpen' : 'toDone';
 			removeOtherCopies(lists.toOpen, id, null);
 			removeOtherCopies(lists.toDone, id, null);

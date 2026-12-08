@@ -409,15 +409,34 @@ function taskError(err: any): Error {
 }
 
 /**
- * Cut long notes to a pointer for an agent owner: the full text stays in the Linear archive (`team/board/issues/`),
- * which only imported tasks (with a `linearId`) have. A task without one keeps its notes (Devon's T2 point).
+ * Cut long notes to a pointer for an agent owner (notes go into every prompt; Devon's T2 point). Only for an imported
+ * task (a `linearId` like `PSE-1061`) whose Linear archive file exists, and only after the notes as they stand
+ * (including anything added since the import) are saved in `team/tasks/notes/<id>.md`, so nothing is lost. Any other
+ * task, an odd id, or a failed save keeps its notes.
  */
-export function trimNotesForAgent(item: any): any {
-	if (typeof item?.notes !== 'string' || item.notes.length <= AGENT_NOTES_LIMIT) return item;
-	const lid = typeof item.linearId === 'string' ? item.linearId : '';
-	const m = lid.match(/^([A-Z]+)-\d+$/);
-	if (!m) return item;
-	return { ...item, notes: `Full description and comments: team/board/issues/${m[1]}/${lid}.md (cut from the notes on reassignment to an agent).` };
+export function notesTrimmer(teamDir: string): (item: any) => Promise<any> {
+	return async (item: any) => {
+		if (typeof item?.notes !== 'string' || item.notes.length <= AGENT_NOTES_LIMIT) return item;
+		const lid = typeof item.linearId === 'string' ? item.linearId : '';
+		const m = lid.match(/^([A-Z]+)-\d+$/);
+		const id = typeof item.id === 'string' ? item.id : '';
+		if (!m || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) return item;
+		const archive = `team/board/issues/${m[1]}/${lid}.md`;
+		try {
+			await access(join(teamDir, 'board', 'issues', m[1], `${lid}.md`));
+			const dir = join(teamDir, 'tasks', 'notes');
+			await mkdir(dir, { recursive: true });
+			await writeFile(join(dir, `${id}.md`), item.notes, { encoding: 'utf-8', flag: 'wx' }).catch(async (err) => {
+				// A copy saved by an earlier move stays unless these notes are longer (they may have grown since).
+				if (err.code !== 'EEXIST') throw err;
+				const old = await readFile(join(dir, `${id}.md`), 'utf-8');
+				if (old !== item.notes) await writeFile(join(dir, `${id}.md`), `${old}\n\n---\n\n${item.notes}`, 'utf-8');
+			});
+		} catch {
+			return item;
+		}
+		return { ...item, notes: `Notes cut on reassignment to an agent. Full notes: team/tasks/notes/${id}.md; Linear description and comments: ${archive}.` };
+	};
 }
 
 interface AuthConfig {
@@ -893,6 +912,16 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		return { name: m.name, type: m.type === 'human' ? 'human' : 'ai' };
 	}
 
+	/**
+	 * A member's open list for the Todos tab: through the adapter (sorted; items without an id get one, saved) for a
+	 * roster member; the file as it is otherwise, so a name from the URL that is no member never leads to a write.
+	 */
+	async function openList(name: string): Promise<{ items: any[] }> {
+		const roster = (await readJson(join(teamDir, 'members.json'), { members: [] })).members ?? [];
+		if (tasks && roster.some((m: any) => m.name === name)) return { items: await tasks.listTodos(name) };
+		return readJson(join(teamDir, 'members', name, 'todo.json'), { items: [] });
+	}
+
 	/** Changing a list's tasks: the Unassigned list by any signed-in member; a member's as `mayManage` says. */
 	async function mayChangeTasks(req: IncomingMessage, owner: string): Promise<boolean> {
 		if (owner !== UNASSIGNED) return mayManage(req, owner);
@@ -960,7 +989,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		const dir = join(teamDir, 'members', name);
 		const profileRaw = await readText(join(dir, 'profile.md'));
 		const state = await readText(join(dir, 'state.md'));
-		const todos = await readJson(join(dir, 'todo.json'), { items: [] });
+		const todos = await openList(name);
 		const events = await scheduleAdapter.listEvents(name).catch(() => []);
 		return {
 			name,
@@ -2016,8 +2045,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 					match = path.match(/^\/api\/members\/([^/]+)\/todos$/);
 					if (match && method === 'GET') {
 						const name = decodeURIComponent(match[1]);
-						const todosPath = join(teamDir, 'members', name, 'todo.json');
-						return json(res, await readJson(todosPath, { items: [] }));
+						return json(res, await openList(name));
 					}
 
 					// Tasks (board re-plan T2). GET: every owner's open tasks and the ones finished in the last `days`.
@@ -2025,7 +2053,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						if (!tasks) return json(res, { error: 'Tasks are not available' }, 501);
 						try {
 							if (path === '/api/tasks' && method === 'GET') {
-								const asked = Number(url.searchParams.get('days') ?? DONE_DAYS);
+								const asked = Number(url.searchParams.get('days') || DONE_DAYS);
 								const days = Number.isFinite(asked) ? Math.min(Math.max(Math.floor(asked), 0), MAX_DONE_DAYS) : DONE_DAYS;
 								const since = new Date(Date.now() - days * 86_400_000).toISOString();
 								const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
@@ -2060,11 +2088,11 @@ export function teamosApi(opts: ApiOptions): Plugin {
 								if (!tasks.moveTodo) return json(res, { error: 'Reassigning is not available' }, 501);
 								const from = await taskOwner(decodeURIComponent(match[1]));
 								if (!(await mayChangeTasks(req, from.name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
-								const { to } = JSON.parse((await readBody(req)) || '{}');
+								const { to } = JSON.parse((await readBody(req)) || '{}') ?? {};
 								if (typeof to !== 'string' || !to) return json(res, { error: 'reassign: to is required' }, 400);
 								const target = await taskOwner(to);
 								const moved = await tasks.moveTodo(from.name, target.name, decodeURIComponent(match[2]), {
-									transform: target.type === 'ai' ? trimNotesForAgent : undefined,
+									transform: target.type === 'ai' ? notesTrimmer(teamDir) : undefined,
 								});
 								return json(res, { ok: true, task: moved });
 							}

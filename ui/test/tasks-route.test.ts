@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { teamosApi, trimNotesForAgent } from '../src/server/api-plugin.js';
+import { notesTrimmer, teamosApi } from '../src/server/api-plugin.js';
 
 // Spec: pollen-bot docs/teamos-tasks-board-replan-2026-12-07.md, row T2 ("Tasks API + fix the Todos tab") and
 // Devon's point 8 (notes cut to a pointer when an imported task moves to an agent). GET /api/tasks lists every
@@ -98,6 +98,7 @@ test('GET /api/tasks: every member and _unassigned, open tasks and the ones fini
 	assert.equal((await call(handler, '/api/tasks?days=9999', 'kris', '', 'GET')).body.days, 60, 'capped');
 	assert.equal((await call(handler, '/api/tasks?days=abc', 'kris', '', 'GET')).body.days, 7, 'nonsense = default');
 	assert.equal((await call(handler, '/api/tasks?days=-3', 'kris', '', 'GET')).body.days, 0);
+	assert.equal((await call(handler, '/api/tasks?days=', 'kris', '', 'GET')).body.days, 7, 'empty = default');
 });
 
 test('POST adds through the adapter (id, lock, validation); a bad body is 400 and writes nothing', async () => {
@@ -177,13 +178,16 @@ test('reassign moves the task with its fields to the other owner, open stays ope
 	const base = `/api/tasks/van/${encodeURIComponent(open.id)}/reassign`;
 	assert.equal((await call(handler, base, 'van', '{"to":"van"}')).status, 400, 'same owner');
 	assert.equal((await call(handler, base, 'van', '{}')).status, 400, 'no target');
+	assert.equal((await call(handler, base, 'van', 'null')).status, 400, 'null body');
 	assert.equal((await call(handler, base, 'van', '{"to":"nobody"}')).status, 404, 'unknown target');
 	assert.equal((await call(handler, `/api/tasks/van/missing/reassign`, 'van', '{"to":"kris"}')).status, 404);
 	assert.equal((await tasks.listTodos('van')).length, 1, 'still with van');
 });
 
-test('reassign to an agent cuts long notes of an imported task to a pointer; a person keeps them', async () => {
+test('reassign to an agent cuts long notes of an imported task to a pointer, after saving them; a person keeps them', async () => {
 	const { handler, tasks, teamDir } = await setup();
+	mkdirSync(join(teamDir, 'board', 'issues', 'PSE'), { recursive: true });
+	writeFileSync(join(teamDir, 'board', 'issues', 'PSE', 'PSE-1061.md'), 'archive');
 	const long = 'x'.repeat(5000);
 	const { id } = await tasks.addTodo('_unassigned', { title: 'Imported', priority: 'later', notes: long });
 	// T3 adds linearId; set it in the file as the importer will.
@@ -194,20 +198,49 @@ test('reassign to an agent cuts long notes of an imported task to a pointer; a p
 	await call(handler, `/api/tasks/_unassigned/${encodeURIComponent(id)}/reassign`, 'kris', '{"to":"van"}');
 	assert.equal((await tasks.listTodos('van'))[0].notes, long, 'a person keeps the full notes');
 	await call(handler, `/api/tasks/van/${encodeURIComponent(id)}/reassign`, 'van', '{"to":"ivy"}');
-	assert.equal((await tasks.listTodos('ivy'))[0].notes, 'Full description and comments: team/board/issues/PSE/PSE-1061.md (cut from the notes on reassignment to an agent).');
+	assert.equal(
+		(await tasks.listTodos('ivy'))[0].notes,
+		`Notes cut on reassignment to an agent. Full notes: team/tasks/notes/${id}.md; Linear description and comments: team/board/issues/PSE/PSE-1061.md.`,
+	);
+	assert.equal(readFileSync(join(teamDir, 'tasks', 'notes', `${id}.md`), 'utf-8'), long, 'nothing lost');
+});
 
-	assert.equal(trimNotesForAgent({ notes: long }).notes, long, 'no linearId: nothing to point at, kept');
-	assert.equal(trimNotesForAgent({ notes: 'y'.repeat(4000), linearId: 'PSE-1' }).notes.length, 4000, 'at the limit: kept');
-	assert.equal(trimNotesForAgent({ notes: long, linearId: '../../etc' }).notes, long, 'odd id: kept, never a path');
+test('notesTrimmer keeps the notes when there is nothing safe to point at', async () => {
+	const { teamDir } = await setup();
+	const trim = notesTrimmer(teamDir);
+	const long = 'x'.repeat(5000);
+	assert.equal((await trim({ id: 'a1', notes: long })).notes, long, 'no linearId');
+	assert.equal((await trim({ id: 'a1', notes: long, linearId: 'PSE-9' })).notes, long, 'archive file missing');
+	mkdirSync(join(teamDir, 'board', 'issues', 'PSE'), { recursive: true });
+	writeFileSync(join(teamDir, 'board', 'issues', 'PSE', 'PSE-9.md'), 'archive');
+	assert.equal((await trim({ id: 'a1', notes: 'y'.repeat(4000), linearId: 'PSE-9' })).notes.length, 4000, 'at the limit');
+	assert.equal((await trim({ id: 'a1', notes: long, linearId: '../../etc' })).notes, long, 'odd linear id');
+	assert.equal((await trim({ id: '../x', notes: long, linearId: 'PSE-9' })).notes, long, 'odd task id: no file outside notes/');
+	assert.equal(existsSync(join(teamDir, 'tasks', 'x.md')), false);
+	// A second cut of grown notes keeps the earlier copy and appends the new text.
+	await trim({ id: 'a2', notes: long, linearId: 'PSE-9' });
+	await trim({ id: 'a2', notes: `${long}more`, linearId: 'PSE-9' });
+	const saved = readFileSync(join(teamDir, 'tasks', 'notes', 'a2.md'), 'utf-8');
+	assert.ok(saved.startsWith(long) && saved.endsWith(`${long}more`));
 });
 
 test('the whole-file PUT is gone; GET of the open list stays; no adapter = 501', async () => {
-	const { handler, tasks } = await setup();
+	const { handler, tasks, teamDir } = await setup();
+	mkdirSync(join(teamDir, 'members', 'kris'), { recursive: true });
 	await tasks.addTodo('van', { title: 'Keep me', priority: 'today' });
 	const put = await call(handler, '/api/members/van/todos', 'van', '{"items":[]}', 'PUT');
 	assert.notEqual(put.status, 200);
 	assert.equal((await tasks.listTodos('van')).length, 1, 'file untouched');
 	assert.equal((await call(handler, '/api/members/van/todos', 'van', '', 'GET')).body.items.length, 1);
+	// An item without an id (an old hand edit) is read through the adapter: it comes back with an id.
+	writeFileSync(join(teamDir, 'members', 'kris', 'todo.json'), JSON.stringify({ items: [{ title: 'No id', priority: 'today' }] }));
+	assert.match((await call(handler, '/api/members/kris/todos', 'kris', '', 'GET')).body.items[0].id, /^\d{4}-/);
+	// A name that is no member is read as a file, never through the adapter (which may write).
+	mkdirSync(join(teamDir, 'members', 'nobody'), { recursive: true });
+	const raw = JSON.stringify({ items: [{ title: 'Stray', priority: 'today' }] });
+	writeFileSync(join(teamDir, 'members', 'nobody', 'todo.json'), raw);
+	assert.equal((await call(handler, '/api/members/nobody/todos', 'kris', '', 'GET')).body.items[0].id, undefined);
+	assert.equal(readFileSync(join(teamDir, 'members', 'nobody', 'todo.json'), 'utf-8'), raw, 'not written');
 	const off = await setup({ withTasks: false });
 	assert.equal((await call(off.handler, '/api/tasks', 'van', '', 'GET')).status, 501);
 });

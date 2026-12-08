@@ -40,9 +40,9 @@ The dashboard changes tasks only through the adapter (never by writing a file), 
 | `GET /api/tasks?days=7` | Every member's open tasks and the ones closed in the last `days` (default 7, at most 60), then `_unassigned`. |
 | `POST /api/tasks/<owner>` | Add a task (same fields and checks as `add_todo`). |
 | `PATCH /api/tasks/<owner>/<id>` | Change one task (as `update_todo`); `stage` `done` or `canceled` moves it to the done file. |
-| `POST /api/tasks/<owner>/<id>/reassign` `{ "to": "<owner>" }` | Move the task to another owner (open stays open, done stays done), both files under one lock. Moving an imported task (with a `linearId`) to an agent cuts notes over 4,000 characters to a pointer to its Linear archive file, since notes go into every prompt. |
+| `POST /api/tasks/<owner>/<id>/reassign` `{ "to": "<owner>" }` | Move the task to another owner (open stays open, done stays done), both files under one lock. Moving an imported task (with a `linearId`) to an agent cuts notes over 4,000 characters to a pointer, since notes go into every prompt: only when its Linear archive file exists, and only after the notes as they stand are saved in `team/tasks/notes/<id>.md`. |
 
-`<owner>` is a member in `members.json` or `_unassigned`; anything else is 404. With a signed-in identity a person's tasks may be changed by that person or an admin, an agent's and the Unassigned list by any signed-in member; whoever may change a task may hand it to anyone. Adapter check failures answer 400 (404 for an unknown id), a held lock 503. `GET /api/members/<name>/todos` still reads the open list; the old whole-file `PUT` is gone.
+`<owner>` is a member in `members.json` or `_unassigned`; anything else is 404. With a signed-in identity a person's tasks may be changed by that person or an admin, an agent's and the Unassigned list by any signed-in member; whoever may change a task may hand it to anyone. Adapter check failures answer 400 (404 for an unknown id), a held lock 503. `GET /api/members/<name>/todos` still reads the open list (through the adapter for a roster member); the old whole-file `PUT` is gone.
 
 ### File format
 
