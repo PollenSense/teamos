@@ -7,6 +7,10 @@
  * @property {'blocked'} [status]
  * @property {string} [notes]
  * @property {string} [projectCode]
+ * @property {'backlog'|'todo'|'in_progress'|'in_review'|'done'|'canceled'} [stage]
+ * @property {string} [parent]
+ * @property {{ type: 'blockedBy'|'blocks'|'related'|'duplicate', id: string }[]} [links]
+ * @property {string} [closedAt]
  */
 
 /**
@@ -15,6 +19,7 @@
  * @property {(member: string, input: { title: string, priority: string, description?: string, notes?: string, projectCode?: string, status?: 'blocked' }) => Promise<{ id: string }>} addTodo
  * @property {(member: string, id: string, patch: { title?: string, description?: string, priority?: string, notes?: string, projectCode?: string, status?: 'blocked' | null }) => Promise<void>} updateTodo
  * @property {(member: string, id: string) => Promise<void>} completeTodo
+ * @property {(member: string) => Promise<TodoItem[]>} [listDone]
  * @property {(member: string, priority: string) => Promise<boolean>} hasActionableTodos
  */
 

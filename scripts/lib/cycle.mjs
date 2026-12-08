@@ -197,6 +197,10 @@ function formatTodoForPrompt(item) {
 	);
 	if (item.description) parts.push(`    ${item.description.replace(/\n/g, '\n    ')}`);
 	if (item.projectCode) parts.push(`    project: ${item.projectCode}`);
+	if (item.stage && item.stage !== 'todo') parts.push(`    stage: ${item.stage}`);
+	if (item.parent) parts.push(`    parent: ${item.parent}`);
+	if (Array.isArray(item.links) && item.links.length)
+		parts.push(`    links: ${item.links.map((l) => `${l.type} ${l.id}`).join(', ')}`);
 	if (item.effort) parts.push(`    effort: ${item.effort}`);
 	if (item.notes) parts.push(`    notes: ${item.notes.replace(/\n/g, '\n    ')}`);
 	return parts.join('\n');
