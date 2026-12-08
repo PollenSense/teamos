@@ -45,32 +45,35 @@ let newTodoTitle = $state('');
 let newTodoPriority = $state('today');
 let newTodoEffort = $state<Effort | ''>('');
 
+/** Reread the open list after a change: the adapter sorts it, gives new items their id and moves finished ones out. */
+async function reloadTodos() {
+	if (!detail) return;
+	const fresh = await api.todos(name);
+	detail.todos.items = (fresh.items ?? []) as TodoItem[];
+}
+
 async function addTodo() {
 	if (!newTodoTitle.trim() || !detail) return;
-	const todo: TodoItem = { title: newTodoTitle.trim(), priority: newTodoPriority, status: 'pending' };
-	if (newTodoEffort) todo.effort = newTodoEffort;
-	const items = [...detail.todos.items, todo];
-	await api.updateTodos(name, { items });
-	detail.todos.items = items;
+	const input: TodoItem = { title: newTodoTitle.trim(), priority: newTodoPriority };
+	if (newTodoEffort) input.effort = newTodoEffort;
+	await api.addTask(name, input);
 	newTodoTitle = '';
 	newTodoEffort = '';
+	await reloadTodos();
 }
 
-async function removeTodo(idx: number) {
-	if (!detail) return;
-	const items = detail.todos.items.filter((_, i) => i !== idx);
-	await api.updateTodos(name, { items });
-	detail.todos.items = items;
+/** × cancels the task (stage canceled): it moves to the done file, kept, never deleted. */
+async function removeTodo(item: TodoItem) {
+	if (!detail || !item.id) return;
+	await api.updateTask(name, item.id, { stage: 'canceled' });
+	await reloadTodos();
 }
 
-async function toggleTodoStatus(idx: number) {
-	if (!detail) return;
-	const items = [...detail.todos.items];
-	const item = { ...items[idx] };
-	item.status = item.status === 'done' ? 'pending' : 'done';
-	items[idx] = item;
-	await api.updateTodos(name, { items });
-	detail.todos.items = items;
+/** The check marks the task done: it leaves the open list for the done file (the board shows it for 7 days). */
+async function markTodoDone(item: TodoItem) {
+	if (!detail || !item.id) return;
+	await api.updateTask(name, item.id, { stage: 'done' });
+	await reloadTodos();
 }
 
 let newEventTitle = $state('');
@@ -335,14 +338,14 @@ async function deleteMember() {
 				{#each todoGroups as [priority, items]}
 					<div class="todo-group">
 						<h3 class="todo-priority" style:color={priorityColor(priority)}>{priority}</h3>
-						{#each items as item, i}
-							{@const globalIdx = detail!.todos.items.indexOf(item)}
-							<div class="todo-item" class:blocked={item.status === 'blocked'} class:done={item.status === 'done'}>
+						{#each items as item (item.id ?? item.title)}
+							<div class="todo-item" class:blocked={item.status === 'blocked'}>
 								<div class="todo-title">
-									<button class="todo-check" onclick={() => toggleTodoStatus(globalIdx)} title={item.status === 'done' ? 'Mark pending' : 'Mark done'}>
-										{item.status === 'done' ? '✓' : '○'}
-									</button>
-									<span class:strikethrough={item.status === 'done'}>{item.title}</span>
+									<button class="todo-check" onclick={() => markTodoDone(item)} disabled={!item.id} title="Mark done">○</button>
+									<span>{item.title}</span>
+									{#if item.stage && item.stage !== 'todo'}
+										<span class="project-badge" title="Board stage">{item.stage.replace('_', ' ')}</span>
+									{/if}
 									{#if item.status === 'blocked'}
 										<span class="blocked-badge">blocked</span>
 									{/if}
@@ -352,7 +355,7 @@ async function deleteMember() {
 									{#if item.effort}
 										<span class="project-badge" title="Effort for the cycle that handles this">effort: {item.effort}</span>
 									{/if}
-									<button class="todo-remove" onclick={() => removeTodo(globalIdx)} title="Remove">×</button>
+									<button class="todo-remove" onclick={() => removeTodo(item)} disabled={!item.id} title="Cancel (kept in the done list)">×</button>
 								</div>
 								{#if item.notes || item.description}
 									<div class="todo-notes">{item.notes ?? item.description}</div>
@@ -761,7 +764,6 @@ async function deleteMember() {
 		color: var(--text-muted);
 	}
 	.todo-check:hover { border-color: var(--primary); color: var(--primary); }
-	.todo-item.done .todo-check { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
 	.todo-remove {
 		margin-left: auto;
 		color: var(--text-light);
@@ -772,6 +774,4 @@ async function deleteMember() {
 		transition: all var(--transition);
 	}
 	.todo-remove:hover { color: var(--danger); background: var(--danger-subtle); }
-	.strikethrough { text-decoration: line-through; opacity: 0.5; }
-	.todo-item.done { opacity: 0.6; }
 </style>

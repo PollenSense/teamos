@@ -64,6 +64,8 @@ export default defineConfig(async () => {
 				chat,
 				logs: createLogReader(teamDir),
 				// Null (route answers 501) when teamos.config.json has no board section.
+				// Every task change goes through the adapter (one lock, strict reads); board re-plan T2.
+				tasks: tasksAdapter,
 				sprint: createSprintReader({ config, repoRoot: projectRoot, teamDir }) ?? undefined,
 			}),
 		],

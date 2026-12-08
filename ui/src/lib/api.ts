@@ -13,8 +13,10 @@ import type {
 	MessagingInfo,
 	Project,
 	SiblingInfo,
+	TasksView,
 	Thread,
 	TicketCounts,
+	TodoItem,
 	WaitingLists,
 } from './types.js';
 import type { LogChunk, LogEntry } from './logs.js';
@@ -261,8 +263,15 @@ export const api = {
 	deleteArchive: (member: string, id: string) =>
 		del(`/api/members/${encodeURIComponent(member)}/archives/${encodeURIComponent(id)}`),
 	todos: (name: string) => get<{ items: unknown[] }>(`/api/members/${encodeURIComponent(name)}/todos`),
-	updateTodos: (name: string, data: { items: unknown[] }) =>
-		put(`/api/members/${encodeURIComponent(name)}/todos`, data),
+	/** Every owner's open tasks (members, then `_unassigned`) and the ones finished in the last `days` (default 7). */
+	tasks: (days?: number) => get<TasksView>(`/api/tasks${days === undefined ? '' : `?days=${days}`}`),
+	addTask: (owner: string, input: Partial<TodoItem> & { title: string; priority: string }) =>
+		post<{ id: string }>(`/api/tasks/${encodeURIComponent(owner)}`, input),
+	/** Change one task; a stage of done or canceled moves it to the owner's done file. */
+	updateTask: (owner: string, id: string, change: Record<string, unknown>) =>
+		patch(`/api/tasks/${encodeURIComponent(owner)}/${encodeURIComponent(id)}`, change),
+	reassignTask: (owner: string, id: string, to: string) =>
+		post<{ ok: boolean; task: TodoItem }>(`/api/tasks/${encodeURIComponent(owner)}/${encodeURIComponent(id)}/reassign`, { to }),
 	updateState: (name: string, state: string) => put(`/api/members/${encodeURIComponent(name)}/state`, { state }),
 	schedule: (name: string) => get<{ events: unknown[] }>(`/api/members/${encodeURIComponent(name)}/schedule`),
 	addEvent: (

@@ -345,3 +345,79 @@ describe('tasks: safe writes', () => {
 		assert.equal(done.length, 1);
 	});
 });
+
+describe('tasks: moveTodo (reassign; board re-plan T2)', () => {
+	it('moves an open task to the other owner, all fields kept, and to/from Unassigned', async () => {
+		const { dir, tasks } = await fresh();
+		const { id } = await tasks.addTodo(UNASSIGNED, { title: 'Loose', priority: 'today', stage: 'in_review', links: [{ type: 'related', id: 'z' }] });
+		const moved = await tasks.moveTodo(UNASSIGNED, 'ann', id);
+		assert.equal(moved.id, id);
+		assert.deepEqual(await tasks.listTodos(UNASSIGNED), []);
+		const [item] = await tasks.listTodos('ann');
+		assert.deepEqual([item.id, item.stage, item.links], [id, 'in_review', [{ type: 'related', id: 'z' }]]);
+		await tasks.moveTodo('ann', UNASSIGNED, id);
+		assert.equal((await readJson(join(dir, 'tasks', 'unassigned.json'))).items[0].id, id);
+		assert.deepEqual(await tasks.listTodos('ann'), []);
+	});
+
+	it('a finished task moves done file to done file, closedAt kept', async () => {
+		const { tasks } = await fresh();
+		const { id } = await tasks.addTodo('ann', { title: 'Old', priority: 'later' });
+		await tasks.completeTodo('ann', id);
+		const closedAt = (await tasks.listDone('ann'))[0].closedAt;
+		await tasks.moveTodo('ann', 'bob', id);
+		assert.deepEqual(await tasks.listTodos('bob'), []);
+		assert.equal((await tasks.listDone('bob'))[0].closedAt, closedAt);
+		assert.deepEqual(await tasks.listDone('ann'), []);
+	});
+
+	it('transform changes the moved copy only', async () => {
+		const { tasks } = await fresh();
+		const { id } = await tasks.addTodo('ann', { title: 'T', priority: 'later', notes: 'long' });
+		await tasks.moveTodo('ann', 'bob', id, { transform: (i) => ({ ...i, notes: 'short' }) });
+		assert.equal((await tasks.listTodos('bob'))[0].notes, 'short');
+	});
+
+	it('refuses an unknown id, the same owner, and a damaged file (nothing written)', async () => {
+		const { dir, tasks } = await fresh();
+		const { id } = await tasks.addTodo('ann', { title: 'T', priority: 'later' });
+		await assert.rejects(tasks.moveTodo('ann', 'bob', 'nope'), /move_todo: nope is not in ann's todo list/);
+		await assert.rejects(tasks.moveTodo('ann', 'ann', id), /move_todo: the task already belongs there/);
+		await mkdir(join(dir, 'members', 'bob'), { recursive: true });
+		await writeFile(todoPath(dir, 'bob'), '{broken');
+		await assert.rejects(tasks.moveTodo('ann', 'bob', id), /not valid JSON/);
+		assert.equal(await readFile(todoPath(dir, 'bob'), 'utf-8'), '{broken');
+		assert.equal((await tasks.listTodos('ann')).length, 1);
+	});
+
+	it('half-finished earlier move (task in both owners): a retry leaves exactly one copy, at the target', async () => {
+		const { dir, tasks } = await fresh();
+		const item = { id: 'm1', title: 'T', priority: 'today' };
+		await mkdir(join(dir, 'members', 'ann'), { recursive: true });
+		await mkdir(join(dir, 'members', 'bob'), { recursive: true });
+		await writeFile(todoPath(dir, 'ann'), JSON.stringify({ items: [item] }));
+		await writeFile(todoPath(dir, 'bob'), JSON.stringify({ items: [{ ...item, title: 'stale' }] }));
+		await writeFile(donePath(dir, 'bob'), JSON.stringify({ items: [{ ...item, stage: 'done', closedAt: 'x' }] }));
+		await tasks.moveTodo('ann', 'bob', 'm1');
+		assert.deepEqual((await readJson(todoPath(dir, 'bob'))).items.map((i) => i.title), ['T']);
+		assert.deepEqual((await readJson(donePath(dir, 'bob'))).items, []);
+		assert.deepEqual((await readJson(todoPath(dir, 'ann'))).items, []);
+	});
+
+	it('a failed source write leaves the task at the target too (never in neither)', async () => {
+		const { dir, tasks } = await fresh();
+		const { id } = await tasks.addTodo('ann', { title: 'T', priority: 'today' });
+		const realWrite = tasks._write.bind(tasks);
+		tasks._write = async (path, items) => {
+			if (path === todoPath(dir, 'ann')) throw new Error('disk full');
+			return realWrite(path, items);
+		};
+		await assert.rejects(tasks.moveTodo('ann', 'bob', id), /disk full/);
+		tasks._write = realWrite;
+		assert.equal((await tasks.listTodos('bob'))[0].id, id);
+		assert.equal((await tasks.listTodos('ann'))[0].id, id);
+		await tasks.moveTodo('ann', 'bob', id); // the retry
+		assert.deepEqual(await tasks.listTodos('ann'), []);
+		assert.equal((await tasks.listTodos('bob')).length, 1);
+	});
+});
