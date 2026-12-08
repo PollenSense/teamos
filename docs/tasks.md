@@ -7,7 +7,7 @@ Only one adapter ships today: the **file adapter**, which keeps todos in `team/m
 ## Design Principles
 
 - **Per-member ownership.** A todo lives in exactly one member's list, or in the shared Unassigned list (owner name `_unassigned`, `team/tasks/unassigned.json`) until someone takes it. There is no cross-member task; collaboration happens through messages.
-- **Open items in the prompt, finished items beside it.** `todo.json` holds open work only. A task whose `stage` becomes `done` or `canceled` (including through `complete_todo`) moves to `todo-done.json` with a `closedAt` time; the board shows it for 7 days and a stage change back to an open stage reopens it. The agent's prompt shows only the open list.
+- **Open items in the prompt, finished items beside it.** `todo.json` holds open work only. A task whose `stage` becomes `done` or `canceled` (including through `complete_todo`) moves to `todo-done.json` with a `closedAt` time; a stage change back to an open stage reopens it. The agent's prompt shows only the open list.
 - **Priority is the scheduling knob.** Each item carries a priority (`pressing` / `today` / `thisWeek` / `later`) that feeds directly into the runner's fair scheduler. Mislabelling wastes the member's cycles.
 - **Blocked items are inert, not just deprioritized.** An item with `status: "blocked"` remains in the list and in the agent's prompt, but the scheduler treats it as non-work — it will *not* trigger a cycle on its own. A member whose only items are blocked goes dormant until something else arrives (a message, a due event, a new todo). Use `blocked` only when the unblock will come from outside the member (another member, an inbox message, a human). If the agent needs to periodically re-check a stalled item *itself*, leave `status` unset, demote the priority, and describe the block in `notes` / `description` so the item still counts as actionable and still drives cycles.
 - **Ids are opaque to agents.** Every item has an id allocated by the adapter. Agents pass ids through — they do not parse, compare, or construct them. This leaves room for a future adapter to use issue numbers, URLs, or UUIDs.
@@ -27,7 +27,7 @@ team/
 └── .logs/tasks/tasks.lock     # write lock (local, not synced)
 ```
 
-Only a task in `todo` (or with no stage) or `in_progress` that is not `blocked` counts as work and wakes its owner; a `backlog` or `in_review` task waits on the list without waking anyone, like a blocked one. The Unassigned list is for the board and its API; the MCP tools act only on the caller's own list, so agents cannot reach it. The done file is not pruned; the board shows its last 7 days.
+Only a task in `todo` (or with no stage) or `in_progress` that is not `blocked` counts as work and wakes its owner; a `backlog` or `in_review` task waits on the list without waking anyone, like a blocked one. The Unassigned list is for the board and its API; the MCP tools act only on the caller's own list, so agents cannot reach it. The done file is not pruned.
 
 Every write takes the lock, reads the file strictly (a file that is not valid JSON is an error, never treated as empty), and writes to a temporary name before renaming it into place.
 

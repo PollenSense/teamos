@@ -566,7 +566,7 @@ const BASE_TOOLS = [
 	{
 		name: 'complete_todo',
 		description:
-			'Mark a todo done: it leaves your open list (and your prompt) and moves to your done list, which the board shows for 7 days. Same as update_todo with stage "done". Errors if the id is on neither list; an id already in your done list is a success (a retry).',
+			'Mark a todo done: it leaves your open list (and your prompt) and moves to your done list. Same as update_todo with stage "done". Errors if the id is on neither list; an id already in your done list is a success (a retry).',
 		inputSchema: {
 			type: 'object',
 			properties: {

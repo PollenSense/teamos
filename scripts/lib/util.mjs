@@ -141,7 +141,7 @@ export function buildToolsPromptSection(role) {
 		'- **list_todos** — Fetch every open todo on your list (priority order).',
 		'- **add_todo** — Create a new todo (`title`, `priority`, optional `description`, `notes`, `projectCode`, `status`, `stage`, `parent`, `links`). Returns `{ id }`.',
 		'- **update_todo** — Partial update of a todo by id (`title`, `description`, `priority`, `notes`, `projectCode`, `status`, `stage`, `parent`, `links`). Pass `status: "blocked"` to block, `status: null` to unblock.',
-		'- **complete_todo** — Mark a todo done by id: it leaves your open list and your prompt (the board shows it for 7 days).',
+		'- **complete_todo** — Mark a todo done by id: it leaves your open list and your prompt and moves to your done list.',
 		'',
 		'Treat todo ids as opaque strings. Never edit `team/members/<you>/todo.json` directly.',
 		'',
