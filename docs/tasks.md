@@ -142,9 +142,9 @@ Errors if `id` is in neither of the caller's lists.
 complete_todo(id: string) → void
 ```
 
-Moves the item from the caller's open list to their done list with `stage: "done"` and a `closedAt` time; it leaves the prompt. The same happens on `update_todo` with `stage` `done` or `canceled`; `update_todo` also finds an item in the done list, and an open stage moves it back. A move is two file writes; if the second fails the task is briefly in both files, and the next `complete_todo` or `update_todo` on it leaves exactly one copy (the first close time kept). `complete_todo` on a task already in the done list succeeds and changes nothing, so a retry is safe. If the agent needs to record what was finished, it belongs in `state.md`, a commit message, or a message to another member.
+Moves the item from the caller's open list to their done list with `stage: "done"` and a `closedAt` time; it leaves the prompt. The same happens on `update_todo` with `stage` `done` or `canceled`; `update_todo` also finds an item in the done list, and an open stage moves it back. A move is two file writes; if the second fails the task is briefly in both files, and the next `complete_todo` or `update_todo` on it leaves exactly one copy. The open copy (the one in the prompt) wins unless the call closes the task; when it closes, the first close time is kept. `complete_todo` on a task already in the done list (done or canceled) succeeds and leaves it as it is, so a retry is safe. If the agent needs to record what was finished, it belongs in `state.md`, a commit message, or a message to another member.
 
-Errors if `id` is not in the caller's open list.
+Errors if `id` is on neither of the caller's lists.
 
 ## Cycle Integration
 
