@@ -48,8 +48,12 @@ let newTodoEffort = $state<Effort | ''>('');
 /** Reread the open list after a change (read through the adapter: sorted, every item with an id, finished ones gone). */
 async function reloadTodos() {
 	if (!detail) return;
-	const fresh = await api.todos(name);
-	detail.todos.items = (fresh.items ?? []) as TodoItem[];
+	try {
+		const fresh = await api.todos(name);
+		detail.todos.items = (fresh.items ?? []) as TodoItem[];
+	} catch (err) {
+		alert(`Could not reload the tasks: ${(err as Error).message}`);
+	}
 }
 
 async function addTodo() {

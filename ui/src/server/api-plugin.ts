@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { access, appendFile, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
@@ -427,10 +427,10 @@ export function notesTrimmer(teamDir: string): (item: any) => Promise<any> {
 			const dir = join(teamDir, 'tasks', 'notes');
 			await mkdir(dir, { recursive: true });
 			await writeFile(join(dir, `${id}.md`), item.notes, { encoding: 'utf-8', flag: 'wx' }).catch(async (err) => {
-				// A copy saved by an earlier move stays unless these notes are longer (they may have grown since).
+				// A copy saved by an earlier move is never rewritten: different notes (grown since) are appended to it.
 				if (err.code !== 'EEXIST') throw err;
 				const old = await readFile(join(dir, `${id}.md`), 'utf-8');
-				if (old !== item.notes) await writeFile(join(dir, `${id}.md`), `${old}\n\n---\n\n${item.notes}`, 'utf-8');
+				if (old !== item.notes) await appendFile(join(dir, `${id}.md`), `\n\n---\n\n${item.notes}`, 'utf-8');
 			});
 		} catch {
 			return item;
