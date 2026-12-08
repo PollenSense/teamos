@@ -92,7 +92,9 @@ describe('tasks: done file (complete = done, kept beside the open list)', () => 
 		assert.equal(done[0].stage, 'done');
 		assert.equal(done[0].notes, 'n');
 		assert.ok(!Number.isNaN(Date.parse(done[0].closedAt)));
-		await assert.rejects(tasks.completeTodo('ann', id), /not in ann's todo list/);
+		// A second complete (a retry) succeeds and changes nothing.
+		await tasks.completeTodo('ann', id);
+		assert.deepEqual((await readJson(donePath(dir, 'ann'))).items, done);
 	});
 
 	it('stage canceled closes, a change to a closed task keeps closedAt, an open stage reopens it', async () => {
@@ -238,4 +240,108 @@ describe('tasks: safe writes', () => {
 			assert.equal(done.filter((i) => i.id === id).length, expectDone);
 		});
 	}
+
+	// A failed second write leaves the task in both files; the retry must leave exactly one copy
+	// (CodeRabbit on PR #31; Devon's triage: also update_todo, and the first close time wins).
+	async function halfMoved(label) {
+		const { dir, tasks } = await fresh();
+		const { id } = await tasks.addTodo('ann', { title: 'keep me', priority: 'today' });
+		if (label === 'reopen') await tasks.completeTodo('ann', id);
+		const firstClose = label === 'reopen' ? (await readJson(donePath(dir, 'ann'))).items[0].closedAt : undefined;
+		const real = tasks._write.bind(tasks);
+		tasks._write = async (path, items) => {
+			if (path.endsWith(label === 'close' ? '/todo.json' : '/todo-done.json')) throw new Error('disk full');
+			return real(path, items);
+		};
+		await assert.rejects(label === 'close' ? tasks.completeTodo('ann', id) : tasks.updateTodo('ann', id, { stage: 'todo' }), /disk full/);
+		tasks._write = real;
+		if (label === 'close') {
+			// Make the stale close clearly older than any close the retry could stamp.
+			const d = await readJson(donePath(dir, 'ann'));
+			d.items[0].closedAt = '2026-01-01T00:00:00.000Z';
+			await writeFile(donePath(dir, 'ann'), JSON.stringify(d));
+		}
+		return { dir, tasks, id, firstClose: firstClose ?? '2026-01-01T00:00:00.000Z' };
+	}
+	async function copies(dir, id) {
+		const open = (await readJson(todoPath(dir, 'ann'))).items.filter((i) => i.id === id);
+		const done = (await readJson(donePath(dir, 'ann'))).items.filter((i) => i.id === id);
+		return { open, done };
+	}
+
+	it('half-finished close, then complete_todo again: one done copy, first close time kept', async () => {
+		const { dir, tasks, id, firstClose } = await halfMoved('close');
+		assert.equal((await copies(dir, id)).open.length, 1);
+		await tasks.completeTodo('ann', id);
+		const { open, done } = await copies(dir, id);
+		assert.equal(open.length, 0);
+		assert.equal(done.length, 1);
+		assert.equal(done[0].closedAt, firstClose);
+	});
+
+	it('half-finished close, then update_todo stage done on the stale open copy: one done copy, first close kept', async () => {
+		const { dir, tasks, id, firstClose } = await halfMoved('close');
+		await tasks.updateTodo('ann', id, { stage: 'done', notes: 'n' });
+		const { open, done } = await copies(dir, id);
+		assert.equal(open.length, 0);
+		assert.deepEqual(done.map((i) => [i.stage, i.notes, i.closedAt]), [['done', 'n', firstClose]]);
+	});
+
+	it('half-finished reopen, then the reopen again: one open copy, the stale done copy is gone', async () => {
+		const { dir, tasks, id } = await halfMoved('reopen');
+		assert.equal((await copies(dir, id)).done.length, 1);
+		await tasks.updateTodo('ann', id, { stage: 'todo' });
+		const { open, done } = await copies(dir, id);
+		assert.equal(open.length, 1);
+		assert.equal(done.length, 0);
+		assert.equal(open[0].closedAt, undefined);
+	});
+
+	it('half-finished reopen, then update_todo stage done: exactly one done copy, first close time kept', async () => {
+		const { dir, tasks, id, firstClose } = await halfMoved('reopen');
+		await new Promise((r) => setTimeout(r, 5));
+		await tasks.updateTodo('ann', id, { stage: 'done' });
+		const { open, done } = await copies(dir, id);
+		assert.equal(open.length, 0);
+		assert.equal(done.length, 1);
+		assert.equal(done[0].closedAt, firstClose);
+	});
+
+	it('half-finished reopen, then complete_todo: exactly one done copy', async () => {
+		const { dir, tasks, id } = await halfMoved('reopen');
+		await tasks.completeTodo('ann', id);
+		const { open, done } = await copies(dir, id);
+		assert.equal(open.length, 0);
+		assert.equal(done.length, 1);
+	});
+
+	it('complete_todo on a task already in the done list succeeds and merges duplicates to the earliest close', async () => {
+		const { dir, tasks } = await fresh();
+		await mkdir(join(dir, 'members', 'ann'), { recursive: true });
+		await writeFile(todoPath(dir, 'ann'), JSON.stringify({ items: [] }));
+		const dup = (closedAt) => ({ id: 'x1', title: 't', priority: 'today', stage: 'done', closedAt });
+		await writeFile(donePath(dir, 'ann'), JSON.stringify({ items: [dup('2026-03-02T00:00:00.000Z'), dup('2026-03-01T00:00:00.000Z')] }));
+		await tasks.completeTodo('ann', 'x1');
+		const { open, done } = await copies(dir, 'x1');
+		assert.equal(open.length, 0);
+		assert.deepEqual(done.map((i) => i.closedAt), ['2026-03-01T00:00:00.000Z']);
+		await tasks.completeTodo('ann', 'x1'); // and again: still one
+		assert.equal((await copies(dir, 'x1')).done.length, 1);
+		await assert.rejects(tasks.completeTodo('ann', 'nope'), /not in ann's todo list/);
+	});
+
+	it('two copies in the open list (a hand edit): update_todo leaves exactly one copy', async () => {
+		const { dir, tasks } = await fresh();
+		await mkdir(join(dir, 'members', 'ann'), { recursive: true });
+		const item = { id: 'x2', title: 't', priority: 'today' };
+		await writeFile(todoPath(dir, 'ann'), JSON.stringify({ items: [item, { ...item, title: 'old' }] }));
+		await writeFile(donePath(dir, 'ann'), JSON.stringify({ items: [] }));
+		await tasks.updateTodo('ann', 'x2', { notes: 'n' });
+		assert.deepEqual((await copies(dir, 'x2')).open.map((i) => [i.title, i.notes]), [['t', 'n']]);
+		await writeFile(todoPath(dir, 'ann'), JSON.stringify({ items: [item, { ...item, title: 'old' }] }));
+		await tasks.updateTodo('ann', 'x2', { stage: 'done' });
+		const { open, done } = await copies(dir, 'x2');
+		assert.equal(open.length, 0);
+		assert.equal(done.length, 1);
+	});
 });

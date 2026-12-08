@@ -55,6 +55,21 @@ function isValidPriority(p) {
 	return PRIORITY_ORDER.includes(p);
 }
 
+/**
+ * A move between the two files is two writes. If the second one fails, the task is in both files; a retry
+ * must not add a third copy. These helpers keep exactly one copy of an id across both lists.
+ */
+function removeOtherCopies(list, id, keep) {
+	for (let i = list.length - 1; i >= 0; i--) if (list[i].id === id && list[i] !== keep) list.splice(i, 1);
+}
+
+/** The first close time among the done-list copies of an id (ISO strings sort by time), or undefined. */
+function earliestClose(done, id) {
+	let first;
+	for (const i of done) if (i.id === id && i.closedAt && (first === undefined || String(i.closedAt) < first)) first = String(i.closedAt);
+	return first;
+}
+
 function isClosed(item) {
 	return CLOSED_STAGES.includes(item.stage);
 }
@@ -348,17 +363,22 @@ export class FileTasksAdapter {
 			if (stage !== undefined) next.stage = stage;
 			patchEffort(next, patch.effort, 'update_todo');
 
-			list.splice(idx, 1);
-			if (isClosed(next)) {
-				// Moving into done keeps the first close time; a change to an already closed task keeps it too.
-				if (!next.closedAt || list === open) next.closedAt = new Date().toISOString();
-				if (list === done) done.splice(idx, 0, next);
-				else done.push(next);
+			const closed = isClosed(next);
+			if (closed) {
+				// Keep the first close time: of this task if it is already closed, or of a stale done copy
+				// left by a half-finished move.
+				next.closedAt = earliestClose(done, id) ?? new Date().toISOString();
 			} else {
 				delete next.closedAt;
-				if (list === open) open.splice(idx, 0, next);
-				else open.push(next); // reopened
 			}
+			if (closed === (list === done)) list[idx] = next; // stays in its list, at its place
+			else {
+				list.splice(idx, 1);
+				(closed ? done : open).push(next); // closed, or reopened
+			}
+			// A half-finished earlier move can have left a copy in the other list (or the same one): drop it.
+			removeOtherCopies(open, id, next);
+			removeOtherCopies(done, id, next);
 		});
 	}
 
@@ -366,9 +386,18 @@ export class FileTasksAdapter {
 		if (!id) throw new Error('complete_todo: id is required');
 		await this._mutate(member, ({ open, done }) => {
 			const idx = open.findIndex((i) => i.id === id);
-			if (idx === -1) throw new Error(`complete_todo: ${id} is not in ${member}'s todo list`);
-			const [item] = open.splice(idx, 1);
-			done.push({ ...item, stage: 'done', closedAt: new Date().toISOString() });
+			const first = earliestClose(done, id);
+			if (idx === -1) {
+				const closedCopy = done.find((i) => i.id === id && (first === undefined || String(i.closedAt) === first));
+				if (!closedCopy) throw new Error(`complete_todo: ${id} is not in ${member}'s todo list`);
+				// Already closed (a retry after a failed write, or a second call): success, one copy kept.
+				removeOtherCopies(done, id, closedCopy);
+				return;
+			}
+			const next = { ...open[idx], stage: 'done', closedAt: first ?? new Date().toISOString() };
+			removeOtherCopies(open, id, null);
+			removeOtherCopies(done, id, null);
+			done.push(next);
 		});
 	}
 
