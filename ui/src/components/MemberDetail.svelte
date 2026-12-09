@@ -45,29 +45,46 @@ let newTodoTitle = $state('');
 let newTodoPriority = $state('today');
 let newTodoEffort = $state<Effort | ''>('');
 
+// Each reload takes a number; only the newest one may write the list. Two quick changes start two reloads,
+// and the older answer can arrive last: without this it would bring back a task the newer one shows closed.
+let reloadSeq = 0;
+
 /** Reread the open list after a change (read through the adapter: sorted, every item with an id, finished ones gone). */
 async function reloadTodos() {
 	if (!detail) return;
+	const seq = ++reloadSeq;
+	const forName = name;
+	const forDetail = detail;
 	try {
-		const fresh = await api.todos(name);
-		detail.todos.items = (fresh.items ?? []) as TodoItem[];
+		const fresh = await api.todos(forName);
+		if (seq !== reloadSeq || forName !== name || detail !== forDetail) return;
+		forDetail.todos.items = (fresh.items ?? []) as TodoItem[];
 	} catch (err) {
+		if (seq !== reloadSeq || forName !== name) return;
 		alert(`Could not reload the tasks: ${(err as Error).message}`);
 	}
 }
 
+// True while an Add is on its way: a double-click or a second Enter must not create the task twice.
+let addingTodo = $state(false);
+
 async function addTodo() {
-	if (!newTodoTitle.trim() || !detail) return;
+	if (addingTodo || !newTodoTitle.trim() || !detail) return;
 	const input: TodoItem = { title: newTodoTitle.trim(), priority: newTodoPriority };
 	if (newTodoEffort) input.effort = newTodoEffort;
+	addingTodo = true;
 	try {
-		await api.addTask(name, input);
-	} catch (err) {
-		alert(`Could not add the task: ${(err as Error).message}`);
-		return;
+		try {
+			await api.addTask(name, input);
+		} catch (err) {
+			alert(`Could not add the task: ${(err as Error).message}`);
+			return;
+		}
+		newTodoTitle = '';
+		newTodoEffort = '';
+	} finally {
+		addingTodo = false;
 	}
-	newTodoTitle = '';
-	newTodoEffort = '';
 	await reloadTodos();
 }
 
@@ -350,7 +367,7 @@ async function deleteMember() {
 						<option value={level}>effort: {level}</option>
 					{/each}
 				</select>
-				<button class="add-btn" onclick={addTodo}>Add</button>
+				<button class="add-btn" onclick={addTodo} disabled={addingTodo}>Add</button>
 			</div>
 			{#if todoGroups.length === 0}
 				<div class="empty">No todos</div>
