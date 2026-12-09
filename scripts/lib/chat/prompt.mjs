@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildInboxSection, buildScheduleSections, buildTodoSection } from '../cycle.mjs';
 import { buildMemosSection } from '../memos.mjs';
+import { summarizeProjects } from '../projects.mjs';
 import { buildToolsPromptSection, formatTimestamp, readTextOrEmpty } from '../util.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -41,7 +42,7 @@ export async function buildChatPrompt(member, teamDir, adapters = {}, opts = {})
 			readTextOrEmpty(rulesFile),
 			readTextOrEmpty(join(teamDir, 'org.md')),
 			buildMemosSection(teamDir, member.name),
-			readTextOrEmpty(join(teamDir, 'projects.json')),
+			readTextOrEmpty(join(teamDir, 'projects.json')).then(summarizeProjects),
 			readTextOrEmpty(join(teamDir, 'members.json')),
 			readTextOrEmpty(join(memberDir, 'profile.md')),
 			readTextOrEmpty(join(memberDir, 'state.md')),
