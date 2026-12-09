@@ -49,20 +49,22 @@ const FINISHED = new Set(['completed', 'cancelled']);
 
 /**
  * Plan the copy. `existing` describes the team as it is: `projects` (the `projects.json` list), `taskIds` (every task
- * id in any todo or done file) and `linearIds` (every `linearId` already on a task). Throws `already-copied` when any
- * issue is already on a task (plan point 7: a second run is refused), `duplicate-id` when two task ids collide or one
- * is already taken, `project-check` when an open task would name a project that maintenance moves out.
+ * id in any todo or done file), `taskLinear` (task id -> its `linearId`), `linearIds` (every `linearId` already on a
+ * task) and `byOwner` (owner -> the `linearId`s in that owner's two files).
+ *
+ * A second run is refused (plan point 7), with one exception so a stopped apply can be finished: an owner whose files
+ * already hold exactly the issues planned for them is skipped (`complete`). Throws `already-copied` when the copy is
+ * complete, when an owner holds only some of their issues, or when a copied issue sits with another owner;
+ * `duplicate-id` when two task ids collide or one is taken by a different task; `project-check` when an open task
+ * would name a project that maintenance moves out.
  */
 export function planCopy({ issues, projects }, { memberNames, existing }) {
-	const already = issues.filter((i) => existing.linearIds.has(i.fields.id)).length;
-	if (already) throw new CopyError('already-copied', `${already} issue(s) are already on a task (linearId); the copy runs once`);
-
 	const taskIds = new Map();
 	const seen = new Set();
 	for (const { fields } of issues) {
 		const id = taskIdOf(fields);
 		if (seen.has(id)) throw new CopyError('duplicate-id', `two issues give the same task id`);
-		if (existing.taskIds.has(id)) throw new CopyError('duplicate-id', `a task id is already taken by an existing task`);
+		if (existing.taskIds.has(id) && existing.taskLinear?.get(id) !== fields.id) throw new CopyError('duplicate-id', `a task id is already taken by an existing task`);
 		seen.add(id);
 		taskIds.set(fields.id, id);
 	}
@@ -93,6 +95,23 @@ export function planCopy({ issues, projects }, { memberNames, existing }) {
 		links += r.task.links?.length ?? 0;
 	}
 
+	// Owners an earlier, stopped apply already wrote: exactly their planned issues, or refuse.
+	const complete = new Set();
+	let present = 0;
+	for (const [owner, l] of owners) {
+		const have = existing.byOwner?.get(owner) ?? new Set();
+		const planned = [...l.open, ...l.done].map((t) => t.linearId);
+		const n = planned.filter((x) => have.has(x)).length;
+		present += n;
+		if (n === 0) continue;
+		const name = owner === UNASSIGNED ? 'Unassigned' : owner;
+		if (n !== planned.length) throw new CopyError('already-copied', `${name} holds ${n} of ${planned.length} copied issue(s); finish or undo by hand`);
+		complete.add(owner);
+	}
+	const anywhere = issues.filter((i) => existing.linearIds.has(i.fields.id)).length;
+	if (anywhere !== present) throw new CopyError('already-copied', `${anywhere - present} copied issue(s) sit with a different owner than planned`);
+	if (complete.size && complete.size === owners.size) throw new CopyError('already-copied', 'every issue is already on a task; the copy runs once');
+
 	const newProjects = [];
 	const skippedCodes = [];
 	for (const [code, hasOpenTasks] of [...used].sort(([a], [b]) => a.localeCompare(b))) {
@@ -108,7 +127,7 @@ export function planCopy({ issues, projects }, { memberNames, existing }) {
 	const orphaned = [...used].filter(([code, open]) => open && FINISHED.has(finalStatus.get(code))).map(([code]) => code);
 	if (orphaned.length) throw new CopyError('project-check', `${orphaned.length} project(s) with open tasks would be archived by maintenance`);
 
-	return { owners, newProjects, skippedCodes, unusedProjects: archived.size - [...archived.keys()].filter((c) => used.has(c)).length, dropped, blocked, parents, links };
+	return { owners, complete, newProjects, skippedCodes, unusedProjects: archived.size - [...archived.keys()].filter((c) => used.has(c)).length, dropped, blocked, parents, links };
 }
 
 /** Counts only: no title, text, name of a person outside the member list, or address. */
@@ -126,6 +145,7 @@ export function formatPlan(plan) {
 	return [
 		`tasks: ${open + done} (open ${open}, finished ${done}); blocked ${plan.blocked}, with parent ${plan.parents}, links ${plan.links}`,
 		...lines,
+		...(plan.complete?.size ? [`owners already written by an earlier run (skipped): ${plan.complete.size}`] : []),
 		`dropped references: ${Object.entries(plan.dropped).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`,
 		`projects: ${plan.newProjects.length} new (${Object.entries(byStatus).sort().map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}), ${plan.skippedCodes.length} already in projects.json, ${plan.unusedProjects} archived but named by no issue (not copied)`,
 	].join('\n');
@@ -134,10 +154,12 @@ export function formatPlan(plan) {
 /** Every task id and `linearId` in every todo and done file of the team (members and Unassigned). */
 export async function readExisting(teamDir, memberNames) {
 	const taskIds = new Set();
+	const taskLinear = new Map();
 	const linearIds = new Set();
-	const files = [join(teamDir, 'tasks', 'unassigned.json'), join(teamDir, 'tasks', 'unassigned-done.json')];
-	for (const m of memberNames) files.push(join(teamDir, 'members', m, 'todo.json'), join(teamDir, 'members', m, 'todo-done.json'));
-	for (const f of files) {
+	const byOwner = new Map();
+	const files = [[UNASSIGNED, join(teamDir, 'tasks', 'unassigned.json')], [UNASSIGNED, join(teamDir, 'tasks', 'unassigned-done.json')]];
+	for (const m of memberNames) files.push([m, join(teamDir, 'members', m, 'todo.json')], [m, join(teamDir, 'members', m, 'todo-done.json')]);
+	for (const [owner, f] of files) {
 		let data;
 		try {
 			data = JSON.parse(await readFile(f, 'utf-8'));
@@ -147,7 +169,12 @@ export async function readExisting(teamDir, memberNames) {
 		}
 		for (const item of data?.items ?? []) {
 			if (typeof item?.id === 'string') taskIds.add(item.id);
-			if (typeof item?.linearId === 'string') linearIds.add(item.linearId);
+			if (typeof item?.linearId === 'string') {
+				linearIds.add(item.linearId);
+				if (!byOwner.has(owner)) byOwner.set(owner, new Set());
+				byOwner.get(owner).add(item.linearId);
+				if (typeof item?.id === 'string') taskLinear.set(item.id, item.linearId);
+			}
 		}
 	}
 	let projects = [];
@@ -156,15 +183,29 @@ export async function readExisting(teamDir, memberNames) {
 	} catch (err) {
 		if (err.code !== 'ENOENT') throw new CopyError('damaged', 'projects.json cannot be read as JSON');
 	}
-	return { taskIds, linearIds, projects };
+	return { taskIds, taskLinear, linearIds, byOwner, projects };
 }
 
 /**
- * Write the plan: new projects first (codes already present are left alone), then each owner's two lists under the
- * adapter's lock. Inside the lock every owner's files are checked again for a `linearId` of this copy, so a second
- * run started in between is refused before it writes. Returns the owners written.
+ * Write the plan: every target file is read strictly first (a damaged file stops the copy before any write), then new
+ * projects (codes already present are left alone), then each owner's two lists under the adapter's lock, skipping
+ * owners in `plan.complete`. Inside the lock every owner's files are checked again for a `linearId` of this copy, so a
+ * second run started in between is refused before it writes. Returns the owners written; on a failure the error
+ * carries `written` (the owners done before it), and a new run finishes the rest.
+ *
+ * `projects.json` is written without the tasks lock: run the copy with member cycles paused (maintenance rewrites it).
  */
 export async function applyCopy(plan, { teamDir, adapter }) {
+	const todo = [...plan.owners].filter(([owner]) => !plan.complete?.has(owner));
+	for (const [owner] of todo) {
+		for (const path of [adapter._todoPath(owner), adapter._donePath(owner)]) {
+			try {
+				await adapter._readStrict(path);
+			} catch (err) {
+				throw new CopyError('damaged', `${owner === UNASSIGNED ? 'Unassigned' : owner}: ${err.message}; nothing written`);
+			}
+		}
+	}
 	if (plan.newProjects.length) {
 		const path = join(teamDir, 'projects.json');
 		let manifest = { projects: [] };
@@ -172,6 +213,9 @@ export async function applyCopy(plan, { teamDir, adapter }) {
 			manifest = JSON.parse(await readFile(path, 'utf-8'));
 		} catch (err) {
 			if (err.code !== 'ENOENT') throw new CopyError('damaged', 'projects.json cannot be read as JSON');
+		}
+		if (manifest === null || typeof manifest !== 'object' || (manifest.projects !== undefined && !Array.isArray(manifest.projects))) {
+			throw new CopyError('damaged', 'projects.json has no projects list; nothing written');
 		}
 		const have = new Set((manifest.projects ?? []).map((p) => p.code));
 		manifest.projects = [...(manifest.projects ?? []), ...plan.newProjects.filter((p) => !have.has(p.code))];
@@ -187,12 +231,17 @@ export async function applyCopy(plan, { teamDir, adapter }) {
 	const ours = new Set();
 	for (const l of plan.owners.values()) for (const t of [...l.open, ...l.done]) ours.add(t.linearId);
 	const written = [];
-	for (const [owner, l] of plan.owners) {
-		await adapter._mutate(owner, ({ open, done }) => {
-			if ([...open, ...done].some((i) => ours.has(i.linearId))) throw new CopyError('already-copied', `${owner === UNASSIGNED ? 'Unassigned' : owner} already holds a copied issue; stopped`);
-			open.push(...l.open);
-			done.push(...l.done);
-		});
+	for (const [owner, l] of todo) {
+		try {
+			await adapter._mutate(owner, ({ open, done }) => {
+				if ([...open, ...done].some((i) => ours.has(i.linearId))) throw new CopyError('already-copied', `${owner === UNASSIGNED ? 'Unassigned' : owner} already holds a copied issue; stopped`);
+				open.push(...l.open);
+				done.push(...l.done);
+			});
+		} catch (err) {
+			err.written = [...written];
+			throw err;
+		}
 		written.push(owner);
 	}
 	return written;

@@ -60,10 +60,23 @@ export function notesOf(fields, { body = '', entries = [], open }) {
 	if (!open) return pointer;
 	const parts = [pointer];
 	if (body.trim()) parts.push(body.trim());
-	for (const e of entries) parts.push(`--- ${e.time} ${e.author}\n${e.body}`);
+	for (const e of entries) parts.push(`--- ${e.time} ${authorOf(e.author)}\n${e.body}`);
 	const text = parts.join('\n\n');
 	if (text.length <= NOTES_LIMIT) return text;
 	return `${text.slice(0, NOTES_LIMIT)}\n\n[cut; the rest is in ${archivePathOf(fields)}]`;
+}
+
+/**
+ * The comment author as notes show it. The archive gives a staff member's name from the people map, or
+ * `external:<name>` / `bot:<name>` for anyone else; those names stay in the archive and never reach a task (notes go
+ * into prompts).
+ */
+export function authorOf(author) {
+	if (typeof author !== 'string' || !author) return 'unknown';
+	if (author.startsWith('external:')) return 'someone outside the team';
+	if (author.startsWith('bot:')) return 'a bot';
+	if (author.includes(':')) return 'unknown';
+	return author;
 }
 
 /** The time an issue was finished, for `closedAt`: completed, else canceled, else updated. */
@@ -108,6 +121,12 @@ export function taskOf({ fields, body, entries }, { memberNames, taskIds, openId
 			links.push({ type, id: taskIds.get(other) });
 			if (type === 'blockedBy' && openIds.has(other)) blocked = true;
 		}
+	}
+	// The archive keeps "duplicate of" as one issue id (`relations.duplicateOf`), not a list.
+	const dup = fields.relations?.duplicateOf;
+	if (typeof dup === 'string' && dup) {
+		if (taskIds.has(dup)) links.push({ type: 'duplicate', id: taskIds.get(dup) });
+		else dropped.push(`duplicate ${dup}`);
 	}
 	if (links.length) task.links = links;
 	if (open && blocked) task.status = 'blocked';

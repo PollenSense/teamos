@@ -2,7 +2,7 @@
 // project. Made-up data only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { closedAtOf, notesOf, ownerOf, priorityOf, projectOf, stageOf, taskIdOf, taskOf } from './map.mjs';
+import { authorOf, closedAtOf, notesOf, ownerOf, priorityOf, projectOf, stageOf, taskIdOf, taskOf } from './map.mjs';
 
 const ctx = (over = {}) => ({
 	memberNames: new Set(['alice', 'bob']),
@@ -130,4 +130,28 @@ test('project description: first text line, cut, with a pointer to the archive f
 	const long = projectOf({ code: 'demo', name: 'Demo', statusType: 'started' }, { body: 'y'.repeat(500), hasOpenTasks: false });
 	assert.ok(long.description.startsWith(`${'y'.repeat(159)}…`));
 	assert.equal(projectOf({ code: 'e', statusType: 'started' }, { hasOpenTasks: false }).description, 'Copied from Linear; full text: board/projects/e.md');
+});
+
+test('taskOf: "duplicate of" becomes a duplicate link; one to an issue not copied is dropped and counted', () => {
+	const kept = taskOf(issue({ relations: { duplicateOf: 'ZZ-2' } }), ctx());
+	assert.deepEqual(kept.task.links, [{ type: 'duplicate', id: 't-2' }]);
+	const lost = taskOf(issue({ relations: { duplicateOf: 'ZZ-77' } }), ctx());
+	assert.equal(lost.task.links, undefined);
+	assert.deepEqual(lost.dropped, ['duplicate ZZ-77']);
+});
+
+test('notes: a comment from outside the team or a bot shows no name (notes go into prompts)', () => {
+	const f = { id: 'ZZ-9', team: 'ZZ' };
+	const entries = [
+		{ time: 't1', author: 'external:Made Up Customer', body: 'one' },
+		{ time: 't2', author: 'bot:Made Up Bot', body: 'two' },
+		{ time: 't3', author: 'Made Up Staff', body: 'three' },
+	];
+	const notes = notesOf(f, { body: '', entries, open: true });
+	assert.doesNotMatch(notes, /Made Up Customer|Made Up Bot|external:|bot:/);
+	assert.match(notes, /t1 someone outside the team\none/);
+	assert.match(notes, /t2 a bot\ntwo/);
+	assert.match(notes, /t3 Made Up Staff\nthree/);
+	assert.equal(authorOf(undefined), 'unknown');
+	assert.equal(authorOf('linear:x'), 'unknown');
 });

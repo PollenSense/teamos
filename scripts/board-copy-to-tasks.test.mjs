@@ -184,6 +184,76 @@ test('point 7: a copy that lands between plan and apply stops the apply under th
 	}
 });
 
+test('a damaged member file stops the copy before any write (projects.json included)', async () => {
+	const s = await sandbox();
+	try {
+		mkdirSync(join(s.team, 'members', 'bob'), { recursive: true });
+		writeFileSync(join(s.team, 'members', 'bob', 'todo.json'), '{"items": "not a list"}');
+		const projectsBefore = readFileSync(join(s.team, 'projects.json'), 'utf8');
+		await assert.rejects(copy(s), (e) => e instanceof CopyError && e.code === 'damaged');
+		assert.equal(readFileSync(join(s.team, 'projects.json'), 'utf8'), projectsBefore);
+		assert.deepEqual(lists(s, 'alice'), { open: [], done: [] });
+		assert.deepEqual(lists(s, UNASSIGNED), { open: [], done: [] });
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('a copy stopped part-way says who was written, and a new run finishes the rest with every issue once', async () => {
+	const s = await sandbox();
+	try {
+		class FailsOnBob extends FileTasksAdapter {
+			async _mutate(owner, fn) {
+				if (owner === 'bob') throw new Error('made-up disk full');
+				return super._mutate(owner, fn);
+			}
+		}
+		const archive = await readArchive(s.store, s.board);
+		const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
+		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FailsOnBob(s.team) }), (e) => {
+			assert.ok(Array.isArray(e.written) && e.written.includes('alice') && !e.written.includes('bob'));
+			return true;
+		});
+		const second = await copy(s);
+		assert.ok(second.complete.has('alice') && !second.complete.has('bob'));
+		const all = [UNASSIGNED, 'alice', 'bob'].flatMap((o) => [...lists(s, o).open, ...lists(s, o).done]);
+		assert.equal(all.length, ISSUES.length);
+		assert.equal(new Set(all.map((t) => t.linearId)).size, ISSUES.length);
+		await assert.rejects(copy(s), (e) => e.code === 'already-copied');
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('an owner holding only some of their copied issues is refused, nothing more written', async () => {
+	const s = await sandbox();
+	try {
+		await copy(s);
+		const path = join(s.team, 'members', 'alice', 'todo.json');
+		const data = JSON.parse(readFileSync(path, 'utf8'));
+		data.items = data.items.slice(1);
+		writeFileSync(path, JSON.stringify(data));
+		const archive = await readArchive(s.store, s.board);
+		const existing = await readExisting(s.team, NAMES);
+		assert.throws(() => planCopy(archive, { memberNames: NAMES, existing }), (e) => e.code === 'already-copied' && /alice holds 2 of 3/.test(e.message));
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('a copied issue sitting with another owner than planned is refused at the plan', async () => {
+	const s = await sandbox();
+	try {
+		mkdirSync(join(s.team, 'members', 'bob'), { recursive: true });
+		writeFileSync(join(s.team, 'members', 'bob', 'todo.json'), JSON.stringify({ items: [{ id: 'made-up-1', title: 'x', priority: 'later', linearId: 'PSE-1' }] }));
+		const archive = await readArchive(s.store, s.board);
+		const existing = await readExisting(s.team, NAMES);
+		assert.throws(() => planCopy(archive, { memberNames: NAMES, existing }), (e) => e.code === 'already-copied' && /different owner/.test(e.message));
+	} finally {
+		s.cleanup();
+	}
+});
+
 const cli = (s, ...extra) => {
 	const r = spawnSync(process.execPath, [SCRIPT, '--workspace', s.workspace, ...extra], { env: { PATH: process.env.PATH, HOME: s.root }, encoding: 'utf8' });
 	return { code: r.status, out: r.stdout, err: r.stderr };

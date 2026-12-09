@@ -10,6 +10,9 @@
  * `--apply` writes. A second run is refused: every copied task carries its `linearId`, and the copy stops when any
  * issue of the archive is already on a task.
  *
+ * Run it with member cycles paused: maintenance also rewrites `projects.json`. If an apply stops part-way (a lock
+ * timeout, a full disk), run it again: owners already written in full are skipped and the rest are written.
+ *
  * Prints counts only: no title, text or address. Exit 0 ok, 1 refused or a write failed, 2 usage.
  */
 
@@ -66,6 +69,10 @@ try {
 	const written = await applyCopy(plan, { teamDir, adapter: new FileTasksAdapter(teamDir) });
 	process.stdout.write(`applied: ${plan.newProjects.length} project(s), ${written.length} owner file pair(s) written\n`);
 } catch (err) {
+	if (Array.isArray(err.written)) {
+		const names = err.written.map((o) => (o === '_unassigned' ? 'Unassigned' : o));
+		process.stderr.write(`written before the stop: ${names.length ? names.join(', ') : 'none'} (run again to finish the rest)\n`);
+	}
 	if (err instanceof CopyError) {
 		process.stderr.write(`refused (${err.code}): ${err.message}\n`);
 		process.exit(1);
