@@ -1,0 +1,212 @@
+// Plan T3 (docs/teamos-tasks-board-replan, points 4 and 7, and the T3 row): the one-time copy of the Linear archive into
+// TeamOS tasks. Made-up board only: no Linear text, name or address.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BoardStore } from './lib/board/index.mjs';
+import { CopyError, applyCopy, planCopy, readArchive, readExisting } from './lib/board-copy/copy.mjs';
+import { FileTasksAdapter, UNASSIGNED } from './lib/tasks/file.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCRIPT = join(HERE, 'board-copy-to-tasks.mjs');
+const MEMBERS = [{ name: 'alice', active: true }, { name: 'bob', active: true }, { name: 'gone', active: false }];
+const NAMES = new Set(['alice', 'bob']);
+
+const issue = (id, extra = {}) => ({
+	fields: { id, linearId: `lin-${id}`, team: 'PSE', title: `Made-up ${id}`, status: 'Todo', statusType: 'unstarted', priority: 3, created: `2025-01-0${id.slice(4)}T00:00:00.000Z`, source: { system: 'linear' }, ...extra },
+	body: `Made-up text of ${id}.`,
+});
+
+/** PSE-1 open (alice, project demo, blocked by PSE-2 which is open), PSE-2 open (nobody), PSE-3 done (bob, blocks PSE-4),
+ * PSE-4 open (bob, blocked only by the finished PSE-3, parent PSE-1), PSE-5 canceled (a person who left), PSE-6 done in
+ * project old (Completed, no open task), PSE-7 open in project shut (Canceled in Linear). */
+const ISSUES = [
+	issue('PSE-1', { assignee: 'alice', project: 'demo', relations: { blockedBy: ['PSE-2'] } }),
+	issue('PSE-2', { status: 'Backlog', statusType: 'backlog', relations: { blocks: ['PSE-1'] } }),
+	issue('PSE-3', { assignee: 'bob', status: 'Done', statusType: 'completed', completed: '2025-03-01T00:00:00.000Z', relations: { blocks: ['PSE-4'] }, prs: [{ url: 'https://example.invalid/pr/1', repo: 'r', number: 1, state: 'merged' }] }),
+	issue('PSE-4', { assignee: 'bob', parent: 'PSE-1', relations: { blockedBy: ['PSE-3'] } }),
+	issue('PSE-5', { assignee: 'linear:someone', status: 'Canceled', statusType: 'canceled', canceled: '2025-04-01T00:00:00.000Z' }),
+	issue('PSE-6', { assignee: 'alice', project: 'old', status: 'Done', statusType: 'completed', completed: '2025-05-01T00:00:00.000Z' }),
+	issue('PSE-7', { assignee: 'alice', project: 'shut', status: 'Started', statusType: 'started' }),
+];
+const PROJECTS = [
+	{ fields: { code: 'demo', name: 'Demo', statusType: 'started', status: 'In Progress', source: { system: 'linear' } }, body: 'A made-up project.' },
+	{ fields: { code: 'old', name: 'Old', statusType: 'completed', status: 'Completed', source: { system: 'linear' } }, body: '' },
+	{ fields: { code: 'shut', name: 'Shut', statusType: 'canceled', status: 'Canceled', source: { system: 'linear' } }, body: '' },
+	{ fields: { code: 'unused', name: 'Unused', statusType: 'planned', status: 'Planned', source: { system: 'linear' } }, body: '' },
+];
+
+async function sandbox({ projectsJson = { projects: [{ code: 'keep', name: 'Kept', status: 'active' }] } } = {}) {
+	const root = mkdtempSync(join(tmpdir(), 'board-copy-'));
+	const workspace = join(root, 'pollen-bot');
+	const team = join(workspace, 'team');
+	const board = join(team, 'board');
+	mkdirSync(board, { recursive: true });
+	writeFileSync(join(workspace, 'teamos.config.json'), JSON.stringify({ board: { path: 'team/board' } }));
+	writeFileSync(join(team, 'members.json'), JSON.stringify({ members: MEMBERS }));
+	writeFileSync(join(team, 'projects.json'), JSON.stringify(projectsJson));
+	const store = new BoardStore({ dir: board, lockDir: join(root, 'locks') });
+	for (const i of ISSUES) await store.writeIssue(i, { expect: 'new' });
+	await store.writeThread('PSE-1', [{ time: '2025-02-01T09:00:00.000Z', author: 'alice', id: 'cm-1', source: 'linear', body: 'Made-up comment.' }], { expect: 'new' });
+	for (const p of PROJECTS) await store.writeProject(p, { expect: 'new' });
+	mkdirSync(join(board, 'issues', '.sync-tmp')); // a sync tool's hidden folder is not a team
+	writeFileSync(join(board, 'issues', '.sync-tmp', 'PSE-99.md'), 'partial');
+	return { root, workspace, team, board, store, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+const readList = (path) => {
+	try {
+		return JSON.parse(readFileSync(path, 'utf8')).items;
+	} catch {
+		return [];
+	}
+};
+const lists = (s, who) => {
+	const base = who === UNASSIGNED ? join(s.team, 'tasks', 'unassigned') : join(s.team, 'members', who, 'todo');
+	return { open: readList(`${base}.json`), done: readList(`${base}-done.json`) };
+};
+const byLinear = (items, id) => items.find((t) => t.linearId === id);
+
+async function copy(s) {
+	const archive = await readArchive(s.store, s.board);
+	const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
+	await applyCopy(plan, { teamDir: s.team, adapter: new FileTasksAdapter(s.team) });
+	return plan;
+}
+
+test('T3: every issue lands once, open in the todo file and finished in the done file of its owner or Unassigned', async () => {
+	const s = await sandbox();
+	try {
+		await copy(s);
+		const alice = lists(s, 'alice');
+		const bob = lists(s, 'bob');
+		const un = lists(s, UNASSIGNED);
+		assert.deepEqual(alice.open.map((t) => t.linearId).sort(), ['PSE-1', 'PSE-7']);
+		assert.deepEqual(alice.done.map((t) => t.linearId), ['PSE-6']);
+		assert.deepEqual(bob.open.map((t) => t.linearId), ['PSE-4']);
+		assert.deepEqual(bob.done.map((t) => t.linearId), ['PSE-3']);
+		assert.deepEqual(un.open.map((t) => t.linearId), ['PSE-2']);
+		assert.deepEqual(un.done.map((t) => t.linearId), ['PSE-5'], 'a person who left = Unassigned');
+		assert.equal(byLinear(bob.done, 'PSE-3').closedAt, '2025-03-01T00:00:00.000Z');
+		assert.equal(byLinear(un.done, 'PSE-5').stage, 'canceled');
+		assert.equal(byLinear(bob.done, 'PSE-3').prs[0].number, 1);
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('T3: parent and links point at the copied task ids; blocked only while a blocker is open', async () => {
+	const s = await sandbox();
+	try {
+		await copy(s);
+		const p1 = byLinear(lists(s, 'alice').open, 'PSE-1');
+		const p2 = byLinear(lists(s, UNASSIGNED).open, 'PSE-2');
+		const p3 = byLinear(lists(s, 'bob').done, 'PSE-3');
+		const p4 = byLinear(lists(s, 'bob').open, 'PSE-4');
+		assert.equal(p1.status, 'blocked');
+		assert.deepEqual(p1.links, [{ type: 'blockedBy', id: p2.id }]);
+		assert.equal(p4.status, undefined, 'its only blocker is finished');
+		assert.deepEqual(p4.links, [{ type: 'blockedBy', id: p3.id }]);
+		assert.equal(p4.parent, p1.id);
+		assert.match(p1.notes, /Made-up text of PSE-1\./);
+		assert.match(p1.notes, /Made-up comment\./, 'open task notes carry the thread');
+		assert.doesNotMatch(p3.notes, /Made-up text/, 'finished task notes are the pointer only');
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('point 4: projects named by an issue are added; a finished project with open tasks is active; existing codes stay', async () => {
+	const s = await sandbox();
+	try {
+		const plan = await copy(s);
+		const projects = JSON.parse(readFileSync(join(s.team, 'projects.json'), 'utf8')).projects;
+		assert.deepEqual(projects.map((p) => p.code), ['keep', 'demo', 'old', 'shut']);
+		const status = Object.fromEntries(projects.map((p) => [p.code, p.status]));
+		assert.deepEqual(status, { keep: 'active', demo: 'active', old: 'completed', shut: 'active' });
+		assert.equal(plan.unusedProjects, 1);
+		assert.equal(byLinear(lists(s, 'alice').open, 'PSE-1').projectCode, 'demo');
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('point 4: an open task naming an existing finished project is refused before any write', async () => {
+	const s = await sandbox({ projectsJson: { projects: [{ code: 'demo', name: 'Demo', status: 'completed' }] } });
+	try {
+		await assert.rejects(copy(s), (e) => e instanceof CopyError && e.code === 'project-check');
+		assert.deepEqual(lists(s, 'alice').open, []);
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('point 7: a second run is refused and changes nothing', async () => {
+	const s = await sandbox();
+	try {
+		await copy(s);
+		const before = readFileSync(join(s.team, 'members', 'alice', 'todo.json'), 'utf8');
+		await assert.rejects(copy(s), (e) => e instanceof CopyError && e.code === 'already-copied');
+		assert.equal(readFileSync(join(s.team, 'members', 'alice', 'todo.json'), 'utf8'), before);
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('point 7: a task id already taken is refused', async () => {
+	const s = await sandbox();
+	try {
+		const archive = await readArchive(s.store, s.board);
+		const existing = await readExisting(s.team, NAMES);
+		existing.taskIds.add('2025-01-01T00-00-00.000Z-pse1');
+		assert.throws(() => planCopy(archive, { memberNames: NAMES, existing }), (e) => e.code === 'duplicate-id');
+		const twins = { issues: [archive.issues[0], { ...archive.issues[0], fields: { ...archive.issues[0].fields } }], projects: archive.projects };
+		const fresh = await readExisting(s.team, NAMES);
+		assert.throws(() => planCopy(twins, { memberNames: NAMES, existing: fresh }), (e) => e.code === 'duplicate-id');
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('point 7: a copy that lands between plan and apply stops the apply under the lock', async () => {
+	const s = await sandbox();
+	try {
+		const archive = await readArchive(s.store, s.board);
+		const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
+		await copy(s);
+		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FileTasksAdapter(s.team) }), (e) => e.code === 'already-copied');
+	} finally {
+		s.cleanup();
+	}
+});
+
+const cli = (s, ...extra) => {
+	const r = spawnSync(process.execPath, [SCRIPT, '--workspace', s.workspace, ...extra], { env: { PATH: process.env.PATH, HOME: s.root }, encoding: 'utf8' });
+	return { code: r.status, out: r.stdout, err: r.stderr };
+};
+
+test('CLI: the dry run prints counts only and writes nothing; --apply writes; a second --apply is refused', async () => {
+	const s = await sandbox();
+	try {
+		const dry = cli(s);
+		assert.equal(dry.code, 0, dry.err);
+		assert.match(dry.out, /tasks: 7 \(open 4, finished 3\); blocked 1, with parent 1/);
+		assert.match(dry.out, /Unassigned: open 1, finished 1/);
+		assert.match(dry.out, /projects: 3 new/);
+		assert.doesNotMatch(dry.out, /Made-up/, 'no title or text in the output');
+		assert.deepEqual(lists(s, 'alice').open, []);
+		const applied = cli(s, '--apply');
+		assert.equal(applied.code, 0, applied.err);
+		assert.equal(lists(s, 'alice').open.length, 2);
+		const again = cli(s, '--apply');
+		assert.equal(again.code, 1);
+		assert.match(again.err, /already-copied/);
+		assert.equal(cli(s, '--bogus').code, 2);
+	} finally {
+		s.cleanup();
+	}
+});
