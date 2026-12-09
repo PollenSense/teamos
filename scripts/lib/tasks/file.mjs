@@ -401,6 +401,56 @@ export class FileTasksAdapter {
 		});
 	}
 
+	/**
+	 * Reassign: move task `id` from `from`'s files to `to`'s, under the one lock, into the same kind of list (an
+	 * open task stays open, a finished one stays finished). `transform(item)` may return a changed copy (the
+	 * dashboard trims long notes for an agent owner; it may be async and runs under the lock). The target files are written before the source files, so a
+	 * failed second write leaves the task in both places, never in neither; a retry then replaces the target copy
+	 * instead of adding another. Returns the moved item.
+	 */
+	async moveTodo(from, to, id, { transform } = {}) {
+		if (!id) throw new Error('move_todo: id is required');
+		if (!from || !to) throw new Error('move_todo: from and to are required');
+		if (from === to) throw new Error('move_todo: the task already belongs there');
+		return this._locked(async () => {
+			const paths = {
+				fromOpen: this._todoPath(from),
+				fromDone: this._donePath(from),
+				toOpen: this._todoPath(to),
+				toDone: this._donePath(to),
+			};
+			const lists = {};
+			const sizes = {};
+			for (const [key, path] of Object.entries(paths)) {
+				lists[key] = (await this._readStrict(path)).items;
+				sizes[key] = lists[key].length;
+			}
+			let source = 'fromOpen';
+			let idx = lists.fromOpen.findIndex((i) => i.id === id);
+			if (idx === -1) {
+				source = 'fromDone';
+				idx = lists.fromDone.findIndex((i) => i.id === id);
+			}
+			if (idx === -1) throw new Error(`move_todo: ${id} is not in ${from}'s todo list`);
+			const current = lists[source][idx];
+			const moved = transform ? await transform({ ...current }) : { ...current };
+			const target = source === 'fromOpen' ? 'toOpen' : 'toDone';
+			removeOtherCopies(lists.toOpen, id, null);
+			removeOtherCopies(lists.toDone, id, null);
+			lists[target].push(moved);
+			removeOtherCopies(lists.fromOpen, id, null);
+			removeOtherCopies(lists.fromDone, id, null);
+			// Target first (see above). Each file is written only if it held or now holds the id.
+			await this._write(paths[target], lists[target]);
+			const other = target === 'toOpen' ? 'toDone' : 'toOpen';
+			if (lists[other].length !== sizes[other]) await this._write(paths[other], lists[other]); // a stale copy dropped
+			await this._write(paths[source], lists[source]);
+			const otherSource = source === 'fromOpen' ? 'fromDone' : 'fromOpen';
+			if (lists[otherSource].length !== sizes[otherSource]) await this._write(paths[otherSource], lists[otherSource]);
+			return moved;
+		});
+	}
+
 	async hasActionableTodos(member, priority) {
 		const items = await this._readItems(member);
 		const ceiling = PRIORITY_ORDER.indexOf(priority);

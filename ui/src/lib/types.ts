@@ -219,14 +219,31 @@ export interface MessagingInfo {
 	attachments?: AttachmentLimits;
 }
 
+export type TaskStage = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled';
+
 export interface TodoItem {
+	/** Set by the tasks adapter; every item read back has one. */
+	id?: string;
 	title: string;
 	priority: string;
+	/** `blocked` or absent. */
 	status?: string;
 	notes?: string;
 	description?: string;
 	projectCode?: string;
 	effort?: Effort;
+	/** Board column; absent = todo. */
+	stage?: TaskStage;
+	parent?: string;
+	links?: { type: 'blockedBy' | 'blocks' | 'related' | 'duplicate'; id: string }[];
+	/** When it moved to done or canceled. */
+	closedAt?: string;
+}
+
+/** `GET /api/tasks`: each owner (members, then the shared `_unassigned` list) with open and recently finished tasks. */
+export interface TasksView {
+	days: number;
+	owners: { name: string; type: 'human' | 'ai' | 'none'; open: TodoItem[]; done: TodoItem[] }[];
 }
 
 export interface ScheduleEvent {

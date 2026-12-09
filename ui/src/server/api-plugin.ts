@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { access, appendFile, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
@@ -376,6 +376,69 @@ interface SprintReader {
 	read(params: URLSearchParams): Promise<unknown>;
 }
 
+/**
+ * The tasks adapter (`scripts/lib/tasks/file.mjs`), injected by the vite config. Every write takes the tasks lock
+ * and reads the files strictly; the dashboard never writes a todo file itself (board re-plan T2).
+ */
+interface TasksStore {
+	listTodos(member: string): Promise<any[]>;
+	listDone?(member: string): Promise<any[]>;
+	addTodo(member: string, input: Record<string, unknown>): Promise<{ id: string }>;
+	updateTodo(member: string, id: string, patch: Record<string, unknown>): Promise<void>;
+	moveTodo?(from: string, to: string, id: string, opts?: { transform?: (item: any) => any }): Promise<any>;
+}
+
+/** Owner name of the shared Unassigned list, as in `scripts/lib/tasks/file.mjs`. */
+const UNASSIGNED = '_unassigned';
+/** Finished tasks the board shows (Van 12/7: 7 days); `?days=` may ask for up to 60. */
+const DONE_DAYS = 7;
+const MAX_DONE_DAYS = 60;
+/** Notes longer than this are cut to a pointer when an imported task moves to an agent (they go into every prompt). */
+const AGENT_NOTES_LIMIT = 4000;
+
+/**
+ * The adapter's own checks (`add_todo: title is required`, `... is not in van's todo list`) are the client's
+ * mistake: 400, or 404 for an unknown id. A lock that cannot be taken is 503. Anything else stays a 500.
+ */
+function taskError(err: any): Error {
+	if (err instanceof SyntaxError) return Object.assign(err, { status: 400 }); // a body that is not JSON
+	const msg = String(err?.message ?? '');
+	if (/^(add_todo|update_todo|move_todo):/.test(msg)) err.status = / is not in /.test(msg) ? 404 : 400;
+	else if (err?.code === 'locked' && !err.status) err.status = 503; // another writer holds the tasks lock
+	return err;
+}
+
+/**
+ * Cut long notes to a pointer for an agent owner (notes go into every prompt; Devon's T2 point). Only for an imported
+ * task (a `linearId` like `PSE-1061`) whose Linear archive file exists, and only after the notes as they stand
+ * (including anything added since the import) are saved in `team/tasks/notes/<id>.md`, so nothing is lost. Any other
+ * task, an odd id, or a failed save keeps its notes.
+ */
+export function notesTrimmer(teamDir: string): (item: any) => Promise<any> {
+	return async (item: any) => {
+		if (typeof item?.notes !== 'string' || item.notes.length <= AGENT_NOTES_LIMIT) return item;
+		const lid = typeof item.linearId === 'string' ? item.linearId : '';
+		const m = lid.match(/^([A-Z]+)-\d+$/);
+		const id = typeof item.id === 'string' ? item.id : '';
+		if (!m || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) return item;
+		const archive = `team/board/issues/${m[1]}/${lid}.md`;
+		try {
+			await access(join(teamDir, 'board', 'issues', m[1], `${lid}.md`));
+			const dir = join(teamDir, 'tasks', 'notes');
+			await mkdir(dir, { recursive: true });
+			await writeFile(join(dir, `${id}.md`), item.notes, { encoding: 'utf-8', flag: 'wx' }).catch(async (err) => {
+				// A copy saved by an earlier move is never rewritten: different notes (grown since) are appended to it.
+				if (err.code !== 'EEXIST') throw err;
+				const old = await readFile(join(dir, `${id}.md`), 'utf-8');
+				if (old !== item.notes) await appendFile(join(dir, `${id}.md`), `\n\n---\n\n${item.notes}`, 'utf-8');
+			});
+		} catch {
+			return item;
+		}
+		return { ...item, notes: `Notes cut on reassignment to an agent. Full notes: team/tasks/notes/${id}.md; Linear description and comments: ${archive}.` };
+	};
+}
+
 interface AuthConfig {
 	/** If false, identity headers are ignored — the dashboard trusts its own localStorage selection. */
 	trustProxy?: boolean;
@@ -402,6 +465,8 @@ interface ApiOptions {
 	logs?: LogReader;
 	/** The sprint view; absent = the board is off and the route answers 501. */
 	sprint?: SprintReader;
+	/** The tasks adapter (`scripts/lib/tasks/file.mjs`); absent = the /api/tasks routes answer 501. */
+	tasks?: TasksStore;
 }
 
 function json(res: ServerResponse, data: unknown, status = 200) {
@@ -694,7 +759,7 @@ function readBodyBytes(req: IncomingMessage, maxBytes: number): Promise<Buffer> 
 }
 
 export function teamosApi(opts: ApiOptions): Plugin {
-	const { teamDir, siblingDir, messagingAdapter, messagingAdapterName, scheduleAdapter, chat, logs, sprint, attachments } = opts;
+	const { teamDir, siblingDir, messagingAdapter, messagingAdapterName, scheduleAdapter, chat, logs, sprint, attachments, tasks } = opts;
 	const siblingPort = opts.siblingPort ?? 3004;
 	const ticketsDir = opts.ticketsDir ?? null;
 	let ticketsAvailable: boolean | null = null;
@@ -835,6 +900,35 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		return Array.isArray(self?.roles) && self.roles.includes('admin');
 	}
 
+	/**
+	 * The owner in a /api/tasks path: a roster member or `_unassigned`. Anything else (an encoded `van/.`, a name
+	 * that left) is a 404, so it never reaches the adapter's path join.
+	 */
+	async function taskOwner(raw: string): Promise<{ name: string; type: string }> {
+		if (raw === UNASSIGNED) return { name: UNASSIGNED, type: 'none' };
+		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+		const m = (manifest.members ?? []).find((x: any) => x.name === raw);
+		if (!m) throw Object.assign(new Error(`No member named ${raw}`), { status: 404 });
+		return { name: m.name, type: m.type === 'human' ? 'human' : 'ai' };
+	}
+
+	/**
+	 * A member's open list for the Todos tab: through the adapter (sorted; items without an id get one, saved) for a
+	 * roster member; the file as it is otherwise, so a name from the URL that is no member never leads to a write.
+	 */
+	async function openList(name: string): Promise<{ items: any[] }> {
+		const roster = (await readJson(join(teamDir, 'members.json'), { members: [] })).members ?? [];
+		if (tasks && roster.some((m: any) => m.name === name)) return { items: await tasks.listTodos(name) };
+		return readJson(join(teamDir, 'members', name, 'todo.json'), { items: [] });
+	}
+
+	/** Changing a list's tasks: the Unassigned list by any signed-in member; a member's as `mayManage` says. */
+	async function mayChangeTasks(req: IncomingMessage, owner: string): Promise<boolean> {
+		if (owner !== UNASSIGNED) return mayManage(req, owner);
+		const me = await resolveIdentity(req);
+		return !me.locked || !!me.name;
+	}
+
 	/** Does a profile patch change roles, type or e-mail of the member's current entry? The editor sends them every time. */
 	async function profilePatchTouchesAccess(name: string, patch: any): Promise<boolean> {
 		const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
@@ -895,7 +989,7 @@ export function teamosApi(opts: ApiOptions): Plugin {
 		const dir = join(teamDir, 'members', name);
 		const profileRaw = await readText(join(dir, 'profile.md'));
 		const state = await readText(join(dir, 'state.md'));
-		const todos = await readJson(join(dir, 'todo.json'), { items: [] });
+		const todos = await openList(name);
 		const events = await scheduleAdapter.listEvents(name).catch(() => []);
 		return {
 			name,
@@ -1946,16 +2040,65 @@ export function teamosApi(opts: ApiOptions): Plugin {
 						return json(res, { ok: true });
 					}
 
+					// Read-only: the open list as the file holds it. Changes go through /api/tasks (the whole-file PUT is gone:
+					// it wrote without the lock, dropped ids and wrote status values the adapter does not know).
 					match = path.match(/^\/api\/members\/([^/]+)\/todos$/);
-					if (match) {
+					if (match && method === 'GET') {
 						const name = decodeURIComponent(match[1]);
-						const todosPath = join(teamDir, 'members', name, 'todo.json');
-						if (method === 'GET') return json(res, await readJson(todosPath, { items: [] }));
-						if (method === 'PUT') {
-							if (!(await mayManage(req, name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
-							const data = JSON.parse(await readBody(req));
-							await writeFile(todosPath, JSON.stringify(data, null, '\t'), 'utf-8');
-							return json(res, { ok: true });
+						return json(res, await openList(name));
+					}
+
+					// Tasks (board re-plan T2). GET: every owner's open tasks and the ones finished in the last `days`.
+					if (path === '/api/tasks' || path.startsWith('/api/tasks/')) {
+						if (!tasks) return json(res, { error: 'Tasks are not available' }, 501);
+						try {
+							if (path === '/api/tasks' && method === 'GET') {
+								const asked = Number(url.searchParams.get('days') || DONE_DAYS);
+								const days = Number.isFinite(asked) ? Math.min(Math.max(Math.floor(asked), 0), MAX_DONE_DAYS) : DONE_DAYS;
+								const since = new Date(Date.now() - days * 86_400_000).toISOString();
+								const manifest = await readJson(join(teamDir, 'members.json'), { members: [] });
+								const owners = [...(manifest.members ?? []).map((m: any) => ({ name: m.name, type: m.type === 'human' ? 'human' : 'ai' })), { name: UNASSIGNED, type: 'none' }];
+								const out = await Promise.all(
+									owners.map(async (o: { name: string; type: string }) => {
+										const open = await tasks.listTodos(o.name).catch(() => []);
+										const done = tasks.listDone ? await tasks.listDone(o.name).catch(() => []) : [];
+										return { ...o, open, done: done.filter((t: any) => typeof t.closedAt === 'string' && t.closedAt >= since) };
+									}),
+								);
+								return json(res, { days, owners: out });
+							}
+							match = path.match(/^\/api\/tasks\/([^/]+)$/);
+							if (match && method === 'POST') {
+								const owner = await taskOwner(decodeURIComponent(match[1]));
+								if (!(await mayChangeTasks(req, owner.name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
+								const input = JSON.parse((await readBody(req)) || '{}');
+								return json(res, await tasks.addTodo(owner.name, input));
+							}
+							match = path.match(/^\/api\/tasks\/([^/]+)\/([^/]+)$/);
+							if (match && method === 'PATCH') {
+								const owner = await taskOwner(decodeURIComponent(match[1]));
+								if (!(await mayChangeTasks(req, owner.name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
+								const patch = JSON.parse((await readBody(req)) || '{}');
+								await tasks.updateTodo(owner.name, decodeURIComponent(match[2]), patch);
+								return json(res, { ok: true });
+							}
+							// Reassign: whoever may change the giver's list may hand a task to anyone, as a message can go to anyone.
+							match = path.match(/^\/api\/tasks\/([^/]+)\/([^/]+)\/reassign$/);
+							if (match && method === 'POST') {
+								if (!tasks.moveTodo) return json(res, { error: 'Reassigning is not available' }, 501);
+								const from = await taskOwner(decodeURIComponent(match[1]));
+								if (!(await mayChangeTasks(req, from.name))) return json(res, { error: 'Only this person (or an admin) may do this.' }, 403);
+								const { to } = JSON.parse((await readBody(req)) || '{}') ?? {};
+								if (typeof to !== 'string' || !to) return json(res, { error: 'reassign: to is required' }, 400);
+								const target = await taskOwner(to);
+								const moved = await tasks.moveTodo(from.name, target.name, decodeURIComponent(match[2]), {
+									transform: target.type === 'ai' ? notesTrimmer(teamDir) : undefined,
+								});
+								return json(res, { ok: true, task: moved });
+							}
+							return json(res, { error: 'Not found' }, 404);
+						} catch (err) {
+							throw taskError(err);
 						}
 					}
 

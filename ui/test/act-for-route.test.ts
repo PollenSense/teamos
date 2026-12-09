@@ -29,6 +29,8 @@ async function setup(locked = true) {
 	writeFileSync(join(teamDir, 'members.json'), JSON.stringify({ members: MEMBERS }));
 	const { FileMessagingAdapter } = await import(new URL('../../scripts/lib/messaging/file.mjs', import.meta.url).href);
 	const adapter = new FileMessagingAdapter(teamDir);
+	const { FileTasksAdapter } = await import(new URL('../../scripts/lib/tasks/file.mjs', import.meta.url).href);
+	const tasks = new FileTasksAdapter(teamDir);
 	let handler: Handler | undefined;
 	const plugin = teamosApi({
 		teamDir,
@@ -36,6 +38,7 @@ async function setup(locked = true) {
 		messagingAdapterName: 'file',
 		scheduleAdapter: {} as never,
 		scheduleAdapterName: 'file',
+		tasks: tasks as never,
 		auth: locked ? { trustProxy: true, identityHeaders: [HEADER] } : { trustProxy: false },
 	}) as unknown as { configureServer(s: unknown): void };
 	plugin.configureServer({ middlewares: { use: (h: Handler) => { handler = h; } } });
@@ -138,7 +141,7 @@ test('per-message routes on a person: another person gets 403 and nothing moves'
 	assert.equal((await call(handler, `/api/members/van/inbox/${id}`, 'kris', '', 'DELETE')).status, 403);
 	assert.equal((await call(handler, `/api/members/van/pins/${id}`, 'kris')).status, 403);
 	assert.equal((await call(handler, `/api/members/van/pins/${id}`, 'kris', '', 'DELETE')).status, 403);
-	assert.equal((await call(handler, '/api/members/van/todos', 'kris', '{"items":[]}', 'PUT')).status, 403);
+	assert.equal((await call(handler, '/api/tasks/van', 'kris', '{"title":"t","priority":"later"}')).status, 403);
 	assert.deepEqual(await inboxIds(adapter, 'van'), [sent.id]);
 	assert.equal((await call(handler, '/api/members/van/attention', 'van', '', 'GET')).body.needs.length, 1);
 	assert.equal((await call(handler, `/api/members/van/inbox/${id}/archive`, 'van')).status, 200);
@@ -158,7 +161,7 @@ test('per-message routes: an admin may act on a person; any signed-in member on 
 	const ivyId = encodeURIComponent(toIvy.id);
 	assert.equal((await call(handler, `/api/members/ivy/inbox/${ivyId}/archive`, 'kris')).status, 200);
 	assert.deepEqual(await inboxIds(adapter, 'ivy'), []);
-	assert.equal((await call(handler, '/api/members/ivy/todos', 'kris', '{"items":[]}', 'PUT')).status, 200);
+	assert.equal((await call(handler, '/api/tasks/ivy', 'kris', '{"title":"t","priority":"later"}')).status, 200);
 	assert.equal((await call(handler, `/api/members/ivy/archives/${ivyId}/unarchive`, 'kris')).status, 200);
 });
 
@@ -166,16 +169,16 @@ test('per-message routes unlocked (localhost dev): work without a signed-in memb
 	const { adapter, handler } = await setup(false);
 	const sent = await ask(adapter);
 	assert.equal((await call(handler, `/api/members/van/inbox/${encodeURIComponent(sent.id)}/archive`, null)).status, 200);
-	assert.equal((await call(handler, '/api/members/van/todos', null, '{"items":[]}', 'PUT')).status, 200);
+	assert.equal((await call(handler, '/api/tasks/van', null, '{"title":"t","priority":"later"}')).status, 200);
 });
 
-test('per-message routes: a name that is no member (e.g. an encoded "van/.") gets 403 and touches nothing', async () => {
+test('per-message routes: a name that is no member (e.g. an encoded "van/.") gets 403 (tasks: 404) and touches nothing', async () => {
 	const { adapter, handler } = await setup();
 	const sent = await ask(adapter);
 	const id = encodeURIComponent(sent.id);
 	for (const name of ['van%2F.', 'ivy%2F..%2Fvan', 'nobody']) {
 		assert.equal((await call(handler, `/api/members/${name}/inbox/${id}/archive`, 'kris')).status, 403, name);
-		assert.equal((await call(handler, `/api/members/${name}/todos`, 'kris', '{"items":[]}', 'PUT')).status, 403, name);
+		assert.equal((await call(handler, `/api/tasks/${name}`, 'kris', '{"title":"t","priority":"later"}')).status, 404, name);
 	}
 	assert.deepEqual(await inboxIds(adapter, 'van'), [sent.id]);
 });

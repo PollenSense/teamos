@@ -20,6 +20,7 @@
  * @property {(member: string, id: string, patch: { title?: string, description?: string, priority?: string, notes?: string, projectCode?: string, status?: 'blocked' | null }) => Promise<void>} updateTodo
  * @property {(member: string, id: string) => Promise<void>} completeTodo
  * @property {(member: string) => Promise<TodoItem[]>} [listDone]
+ * @property {(from: string, to: string, id: string, opts?: { transform?: (item: TodoItem) => TodoItem }) => Promise<TodoItem>} [moveTodo]
  * @property {(member: string, priority: string) => Promise<boolean>} hasActionableTodos
  */
 

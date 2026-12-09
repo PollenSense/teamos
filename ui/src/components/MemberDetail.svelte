@@ -19,11 +19,23 @@ let mailCounts = $state<MailboxCounts | null>(null);
 
 const isMe = $derived(identity.name === name);
 
+// Each reload takes a number; only the newest one may write the list. Two quick changes start two reloads,
+// and the older answer can arrive last: without this it would bring back a task the newer one shows closed.
+let reloadSeq = 0;
+
 async function load() {
 	loading = true;
-	detail = await api.member(name);
+	const forName = name;
+	const seqAtStart = reloadSeq;
+	const fresh = await api.member(forName);
+	// Opening another member while this one loads: the slower, older answer must not replace the newer page.
+	if (forName !== name) return;
+	detail = fresh;
 	loading = false;
 	if (router.query.msg) tab = 'messages';
+	// A task change during this load (a profile save next to a check-mark click) may have read its list
+	// before this snapshot was taken: reread the tasks so the older snapshot does not stay on screen.
+	if (reloadSeq !== seqAtStart) await reloadTodos();
 }
 
 $effect(() => {
@@ -45,32 +57,68 @@ let newTodoTitle = $state('');
 let newTodoPriority = $state('today');
 let newTodoEffort = $state<Effort | ''>('');
 
+/** Reread the open list after a change (read through the adapter: sorted, every item with an id, finished ones gone). */
+async function reloadTodos() {
+	if (!detail) return;
+	const seq = ++reloadSeq;
+	const forName = name;
+	try {
+		const fresh = await api.todos(forName);
+		// Written to the current detail: a profile save may have replaced it (same member) while this was on its way.
+		if (seq !== reloadSeq || forName !== name || !detail) return;
+		detail.todos.items = (fresh.items ?? []) as TodoItem[];
+	} catch (err) {
+		if (seq !== reloadSeq || forName !== name) return;
+		alert(`Could not reload the tasks: ${(err as Error).message}`);
+	}
+}
+
+// True while an Add is on its way: a double-click or a second Enter must not create the task twice.
+let addingTodo = $state(false);
+
 async function addTodo() {
-	if (!newTodoTitle.trim() || !detail) return;
-	const todo: TodoItem = { title: newTodoTitle.trim(), priority: newTodoPriority, status: 'pending' };
-	if (newTodoEffort) todo.effort = newTodoEffort;
-	const items = [...detail.todos.items, todo];
-	await api.updateTodos(name, { items });
-	detail.todos.items = items;
-	newTodoTitle = '';
-	newTodoEffort = '';
+	if (addingTodo || !newTodoTitle.trim() || !detail) return;
+	const input: TodoItem = { title: newTodoTitle.trim(), priority: newTodoPriority };
+	if (newTodoEffort) input.effort = newTodoEffort;
+	addingTodo = true;
+	try {
+		try {
+			await api.addTask(name, input);
+		} catch (err) {
+			alert(`Could not add the task: ${(err as Error).message}`);
+			return;
+		}
+		newTodoTitle = '';
+		newTodoEffort = '';
+	} finally {
+		addingTodo = false;
+	}
+	await reloadTodos();
 }
 
-async function removeTodo(idx: number) {
-	if (!detail) return;
-	const items = detail.todos.items.filter((_, i) => i !== idx);
-	await api.updateTodos(name, { items });
-	detail.todos.items = items;
+/** A refused or failed change (403, a held lock) says why instead of failing silently. */
+async function changeTask(item: TodoItem, stage: 'done' | 'canceled') {
+	if (!detail || !item.id) return;
+	try {
+		await api.updateTask(name, item.id, { stage });
+	} catch (err) {
+		alert(`Could not change the task: ${(err as Error).message}`);
+	}
+	await reloadTodos();
 }
 
-async function toggleTodoStatus(idx: number) {
-	if (!detail) return;
-	const items = [...detail.todos.items];
-	const item = { ...items[idx] };
-	item.status = item.status === 'done' ? 'pending' : 'done';
-	items[idx] = item;
-	await api.updateTodos(name, { items });
-	detail.todos.items = items;
+/**
+ * × cancels the task (stage canceled): it moves to the done file, kept, never deleted. The tab lists open tasks
+ * only, so there is no undo here until the board page (T4); hence the confirm.
+ */
+async function removeTodo(item: TodoItem) {
+	if (!confirm(`Cancel "${item.title}"? It moves to the finished list.`)) return;
+	await changeTask(item, 'canceled');
+}
+
+/** The check marks the task done: it leaves the open list for the done file (the board shows it for 7 days). */
+async function markTodoDone(item: TodoItem) {
+	await changeTask(item, 'done');
 }
 
 let newEventTitle = $state('');
@@ -327,7 +375,7 @@ async function deleteMember() {
 						<option value={level}>effort: {level}</option>
 					{/each}
 				</select>
-				<button class="add-btn" onclick={addTodo}>Add</button>
+				<button class="add-btn" onclick={addTodo} disabled={addingTodo}>Add</button>
 			</div>
 			{#if todoGroups.length === 0}
 				<div class="empty">No todos</div>
@@ -335,14 +383,14 @@ async function deleteMember() {
 				{#each todoGroups as [priority, items]}
 					<div class="todo-group">
 						<h3 class="todo-priority" style:color={priorityColor(priority)}>{priority}</h3>
-						{#each items as item, i}
-							{@const globalIdx = detail!.todos.items.indexOf(item)}
-							<div class="todo-item" class:blocked={item.status === 'blocked'} class:done={item.status === 'done'}>
+						{#each items as item, i (item.id ?? `no-id-${i}`)}
+							<div class="todo-item" class:blocked={item.status === 'blocked'}>
 								<div class="todo-title">
-									<button class="todo-check" onclick={() => toggleTodoStatus(globalIdx)} title={item.status === 'done' ? 'Mark pending' : 'Mark done'}>
-										{item.status === 'done' ? '✓' : '○'}
-									</button>
-									<span class:strikethrough={item.status === 'done'}>{item.title}</span>
+									<button class="todo-check" onclick={() => markTodoDone(item)} disabled={!item.id} title="Mark done">○</button>
+									<span>{item.title}</span>
+									{#if item.stage && item.stage !== 'todo'}
+										<span class="project-badge" title="Board stage">{item.stage.replace('_', ' ')}</span>
+									{/if}
 									{#if item.status === 'blocked'}
 										<span class="blocked-badge">blocked</span>
 									{/if}
@@ -352,7 +400,7 @@ async function deleteMember() {
 									{#if item.effort}
 										<span class="project-badge" title="Effort for the cycle that handles this">effort: {item.effort}</span>
 									{/if}
-									<button class="todo-remove" onclick={() => removeTodo(globalIdx)} title="Remove">×</button>
+									<button class="todo-remove" onclick={() => removeTodo(item)} disabled={!item.id} title="Cancel (kept in the done list)">×</button>
 								</div>
 								{#if item.notes || item.description}
 									<div class="todo-notes">{item.notes ?? item.description}</div>
@@ -761,7 +809,6 @@ async function deleteMember() {
 		color: var(--text-muted);
 	}
 	.todo-check:hover { border-color: var(--primary); color: var(--primary); }
-	.todo-item.done .todo-check { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
 	.todo-remove {
 		margin-left: auto;
 		color: var(--text-light);
@@ -772,6 +819,4 @@ async function deleteMember() {
 		transition: all var(--transition);
 	}
 	.todo-remove:hover { color: var(--danger); background: var(--danger-subtle); }
-	.strikethrough { text-decoration: line-through; opacity: 0.5; }
-	.todo-item.done { opacity: 0.6; }
 </style>
