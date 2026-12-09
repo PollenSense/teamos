@@ -19,11 +19,23 @@ let mailCounts = $state<MailboxCounts | null>(null);
 
 const isMe = $derived(identity.name === name);
 
+// Each reload takes a number; only the newest one may write the list. Two quick changes start two reloads,
+// and the older answer can arrive last: without this it would bring back a task the newer one shows closed.
+let reloadSeq = 0;
+
 async function load() {
 	loading = true;
-	detail = await api.member(name);
+	const forName = name;
+	const seqAtStart = reloadSeq;
+	const fresh = await api.member(forName);
+	// Opening another member while this one loads: the slower, older answer must not replace the newer page.
+	if (forName !== name) return;
+	detail = fresh;
 	loading = false;
 	if (router.query.msg) tab = 'messages';
+	// A task change during this load (a profile save next to a check-mark click) may have read its list
+	// before this snapshot was taken: reread the tasks so the older snapshot does not stay on screen.
+	if (reloadSeq !== seqAtStart) await reloadTodos();
 }
 
 $effect(() => {
@@ -45,20 +57,16 @@ let newTodoTitle = $state('');
 let newTodoPriority = $state('today');
 let newTodoEffort = $state<Effort | ''>('');
 
-// Each reload takes a number; only the newest one may write the list. Two quick changes start two reloads,
-// and the older answer can arrive last: without this it would bring back a task the newer one shows closed.
-let reloadSeq = 0;
-
 /** Reread the open list after a change (read through the adapter: sorted, every item with an id, finished ones gone). */
 async function reloadTodos() {
 	if (!detail) return;
 	const seq = ++reloadSeq;
 	const forName = name;
-	const forDetail = detail;
 	try {
 		const fresh = await api.todos(forName);
-		if (seq !== reloadSeq || forName !== name || detail !== forDetail) return;
-		forDetail.todos.items = (fresh.items ?? []) as TodoItem[];
+		// Written to the current detail: a profile save may have replaced it (same member) while this was on its way.
+		if (seq !== reloadSeq || forName !== name || !detail) return;
+		detail.todos.items = (fresh.items ?? []) as TodoItem[];
 	} catch (err) {
 		if (seq !== reloadSeq || forName !== name) return;
 		alert(`Could not reload the tasks: ${(err as Error).message}`);
