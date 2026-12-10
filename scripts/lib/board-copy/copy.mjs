@@ -177,7 +177,11 @@ export async function readExisting(teamDir, _memberNames) {
 			if (err.code === 'ENOENT') continue;
 			throw new CopyError('damaged', `${f} cannot be read as JSON`);
 		}
-		for (const item of data?.items ?? []) {
+		// Same shape rule as the adapter's strict read: an object whose `items`, when present, is a list.
+		if (data === null || typeof data !== 'object' || Array.isArray(data) || (data.items !== undefined && !Array.isArray(data.items))) {
+			throw new CopyError('damaged', `${f} has no items list`);
+		}
+		for (const item of data.items ?? []) {
 			if (typeof item?.id === 'string') taskIds.add(item.id);
 			if (typeof item?.linearId === 'string') {
 				linearIds.add(item.linearId);
@@ -198,6 +202,17 @@ export async function readExisting(teamDir, _memberNames) {
 	return { taskIds, taskLinear, linearIds, byOwner, projects };
 }
 
+/** The lines the CLI prints for an apply that stopped part-way (`err.written` set); none for any other error. */
+export function stopLines(err) {
+	if (!Array.isArray(err?.written)) return [];
+	const label = (o) => (o === UNASSIGNED ? 'Unassigned' : o);
+	const lines = [`written before the stop: ${err.written.length ? err.written.map(label).join(', ') : 'none'}`];
+	if (err.inProgress !== undefined) lines.push(`may be partly written: ${label(err.inProgress)}; finish or undo by hand before rerunning`);
+	else if (err.unchanged !== undefined) lines.push(`${label(err.unchanged)} unchanged`);
+	lines.push('run again to finish the rest');
+	return lines;
+}
+
 /** `projects.json` must be an object whose `projects`, when present, is a list (an array at the root would lose new projects). */
 function checkManifest(manifest) {
 	if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest) || (manifest.projects !== undefined && !Array.isArray(manifest.projects))) {
@@ -210,9 +225,10 @@ function checkManifest(manifest) {
  * projects (codes already present are left alone), then each owner's two lists under the adapter's lock, skipping
  * owners in `plan.complete`. Inside the lock every owner's files are checked again for a `linearId` of this copy, so a
  * second run started in between is refused before it writes. Returns the owners written; on a failure the error
- * carries `written` (the owners done before it) and `inProgress` (the owner being written: its two files are written
- * one after the other, so it may hold only its open tasks; a new run refuses that owner until it is finished or undone
- * by hand).
+ * carries `written` (the owners done before it) and either `unchanged` (the owner it stopped at before any write for
+ * that owner: a lock timeout, a strict-read failure, or the check above) or `inProgress` (the owner whose lists had
+ * already been changed in memory when it stopped: its two files are written one after the other, so it may hold only
+ * its open tasks; a new run refuses that owner until it is finished or undone by hand).
  *
  * `projects.json` is written without the tasks lock: run the copy with member cycles paused (maintenance rewrites it).
  */
@@ -251,15 +267,19 @@ export async function applyCopy(plan, { teamDir, adapter }) {
 	for (const l of plan.owners.values()) for (const t of [...l.open, ...l.done]) ours.add(t.linearId);
 	const written = [];
 	for (const [owner, l] of todo) {
+		// `_mutate` writes only after the callback returns, so a stop before that point leaves this owner unchanged.
+		let changed = false;
 		try {
 			await adapter._mutate(owner, ({ open, done }) => {
 				if ([...open, ...done].some((i) => ours.has(i.linearId))) throw new CopyError('already-copied', `${owner === UNASSIGNED ? 'Unassigned' : owner} already holds a copied issue; stopped`);
 				open.push(...l.open);
 				done.push(...l.done);
+				changed = true;
 			});
 		} catch (err) {
 			err.written = [...written];
-			err.inProgress = owner;
+			if (changed) err.inProgress = owner;
+			else err.unchanged = owner;
 			throw err;
 		}
 		written.push(owner);

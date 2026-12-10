@@ -11,9 +11,10 @@
  * issue of the archive is already on a task.
  *
  * Run it with member cycles paused: maintenance also rewrites `projects.json`. If an apply stops part-way (a lock
- * timeout, a full disk), it names the owners written and the owner it was writing. The owner it was writing may be
- * partly written (open tasks without the finished ones): finish or undo that owner by hand, then run it again; owners
- * written in full are skipped and the rest are written.
+ * timeout, a full disk), it names the owners written and the owner it stopped at. If it stopped before writing that
+ * owner, it says the owner is unchanged; if it stopped while writing, that owner may be partly written (open tasks
+ * without the finished ones): finish or undo that owner by hand, then run it again. Owners written in full are skipped
+ * and the rest are written.
  *
  * Prints counts only: no title, text or address. Exit 0 ok, 1 refused or a write failed, 2 usage.
  */
@@ -21,7 +22,7 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { BoardStore, boardConfig } from './lib/board/index.mjs';
-import { CopyError, applyCopy, formatPlan, planCopy, readArchive, readExisting } from './lib/board-copy/copy.mjs';
+import { CopyError, applyCopy, formatPlan, planCopy, readArchive, readExisting, stopLines } from './lib/board-copy/copy.mjs';
 import { loadConfig } from './lib/config.mjs';
 import { FileTasksAdapter } from './lib/tasks/file.mjs';
 
@@ -71,15 +72,7 @@ try {
 	const written = await applyCopy(plan, { teamDir, adapter: new FileTasksAdapter(teamDir) });
 	process.stdout.write(`applied: ${plan.newProjects.length} project(s), ${written.length} owner file pair(s) written\n`);
 } catch (err) {
-	if (Array.isArray(err.written)) {
-		const names = err.written.map((o) => (o === '_unassigned' ? 'Unassigned' : o));
-		process.stderr.write(`written before the stop: ${names.length ? names.join(', ') : 'none'}\n`);
-		if (err.inProgress !== undefined) {
-			const who = err.inProgress === '_unassigned' ? 'Unassigned' : err.inProgress;
-			process.stderr.write(`may be partly written: ${who}; finish or undo by hand before rerunning\n`);
-		}
-		process.stderr.write('run again to finish the rest\n');
-	}
+	for (const line of stopLines(err)) process.stderr.write(`${line}\n`);
 	if (err instanceof CopyError) {
 		process.stderr.write(`refused (${err.code}): ${err.message}\n`);
 		process.exit(1);

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BoardStore } from './lib/board/index.mjs';
-import { CopyError, applyCopy, planCopy, readArchive, readExisting } from './lib/board-copy/copy.mjs';
+import { CopyError, applyCopy, planCopy, readArchive, readExisting, stopLines } from './lib/board-copy/copy.mjs';
 import { FileTasksAdapter, UNASSIGNED } from './lib/tasks/file.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -178,7 +178,15 @@ test('point 7: a copy that lands between plan and apply stops the apply under th
 		const archive = await readArchive(s.store, s.board);
 		const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
 		await copy(s);
-		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FileTasksAdapter(s.team) }), (e) => e.code === 'already-copied');
+		const before = lists(s, [...plan.owners.keys()][0]);
+		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FileTasksAdapter(s.team) }), (e) => {
+			assert.equal(e.code, 'already-copied');
+			assert.deepEqual(e.written, []);
+			assert.equal(e.inProgress, undefined, 'refused inside the callback, before any write');
+			assert.equal(e.unchanged, [...plan.owners.keys()][0]);
+			return true;
+		});
+		assert.deepEqual(lists(s, [...plan.owners.keys()][0]), before);
 	} finally {
 		s.cleanup();
 	}
@@ -203,9 +211,9 @@ test('a copy stopped part-way says who was written, and a new run finishes the r
 	const s = await sandbox();
 	try {
 		class FailsOnBob extends FileTasksAdapter {
-			async _mutate(owner, fn) {
-				if (owner === 'bob') throw new Error('made-up disk full');
-				return super._mutate(owner, fn);
+			async _write(path, items) {
+				if (path.includes(join('members', 'bob'))) throw new Error('made-up disk full');
+				return super._write(path, items);
 			}
 		}
 		const archive = await readArchive(s.store, s.board);
@@ -213,6 +221,7 @@ test('a copy stopped part-way says who was written, and a new run finishes the r
 		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FailsOnBob(s.team) }), (e) => {
 			assert.ok(Array.isArray(e.written) && e.written.includes('alice') && !e.written.includes('bob'));
 			assert.equal(e.inProgress, 'bob');
+			assert.equal(e.unchanged, undefined);
 			return true;
 		});
 		const second = await copy(s);
@@ -268,7 +277,8 @@ test('a stopped copy plus an owner set inactive since is refused at the plan, no
 		const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
 		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FailsOnUnassigned(s.team) }), (e) => {
 			assert.deepEqual(e.written, ['alice']);
-			assert.equal(e.inProgress, UNASSIGNED);
+			assert.equal(e.inProgress, undefined, 'a lock timeout comes before the callback');
+			assert.equal(e.unchanged, UNASSIGNED);
 			return true;
 		});
 		const onlyBob = new Set(['bob']); // alice is set inactive before the rerun
@@ -293,6 +303,63 @@ test('projects.json with an array at its root is refused by the dry run and by t
 	} finally {
 		s.cleanup();
 	}
+});
+
+test('a task file of any member folder with the wrong shape is refused by the dry run; a missing items list is empty', async () => {
+	const s = await sandbox();
+	try {
+		const dir = join(s.team, 'members', 'gone'); // inactive and owns nothing in the plan
+		mkdirSync(dir, { recursive: true });
+		for (const bad of ['[]', 'null', '"x"', '{"items":"x"}', '{"items":{"0":{"linearId":"PSE-1"}}}']) {
+			writeFileSync(join(dir, 'todo.json'), bad);
+			await assert.rejects(readExisting(s.team, NAMES), (e) => e instanceof CopyError && e.code === 'damaged', bad);
+		}
+		writeFileSync(join(dir, 'todo.json'), '{}');
+		writeFileSync(join(dir, 'todo-done.json'), '{"items":[]}');
+		const existing = await readExisting(s.team, NAMES);
+		assert.equal(existing.linearIds.size, 0);
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('a strict-read failure inside the lock leaves that owner unchanged and says so', async () => {
+	const s = await sandbox();
+	try {
+		const bobTodo = join(s.team, 'members', 'bob', 'todo.json');
+		class DamagedUnderLock extends FileTasksAdapter {
+			async _mutate(owner, fn) {
+				if (owner === 'bob') {
+					mkdirSync(dirname(bobTodo), { recursive: true });
+					writeFileSync(bobTodo, 'not json'); // damaged after the pre-write check
+				}
+				return super._mutate(owner, fn);
+			}
+		}
+		const archive = await readArchive(s.store, s.board);
+		const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
+		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new DamagedUnderLock(s.team) }), (e) => {
+			assert.ok(e.written.includes('alice') && !e.written.includes('bob'));
+			assert.equal(e.inProgress, undefined);
+			assert.equal(e.unchanged, 'bob');
+			return true;
+		});
+		assert.equal(readFileSync(bobTodo, 'utf8'), 'not json');
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('stop lines: unchanged owner vs possibly partly written owner; nothing for other errors', () => {
+	assert.deepEqual(stopLines(new Error('x')), []);
+	const unchanged = Object.assign(new Error('x'), { written: [], unchanged: UNASSIGNED });
+	assert.deepEqual(stopLines(unchanged), ['written before the stop: none', 'Unassigned unchanged', 'run again to finish the rest']);
+	const partly = Object.assign(new Error('x'), { written: ['alice', UNASSIGNED], inProgress: 'bob' });
+	assert.deepEqual(stopLines(partly), [
+		'written before the stop: alice, Unassigned',
+		'may be partly written: bob; finish or undo by hand before rerunning',
+		'run again to finish the rest',
+	]);
 });
 
 const cli = (s, ...extra) => {
