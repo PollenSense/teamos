@@ -212,6 +212,7 @@ test('a copy stopped part-way says who was written, and a new run finishes the r
 		const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
 		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FailsOnBob(s.team) }), (e) => {
 			assert.ok(Array.isArray(e.written) && e.written.includes('alice') && !e.written.includes('bob'));
+			assert.equal(e.inProgress, 'bob');
 			return true;
 		});
 		const second = await copy(s);
@@ -249,6 +250,46 @@ test('a copied issue sitting with another owner than planned is refused at the p
 		const archive = await readArchive(s.store, s.board);
 		const existing = await readExisting(s.team, NAMES);
 		assert.throws(() => planCopy(archive, { memberNames: NAMES, existing }), (e) => e.code === 'already-copied' && /different owner/.test(e.message));
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('a stopped copy plus an owner set inactive since is refused at the plan, not copied twice to Unassigned', async () => {
+	const s = await sandbox();
+	try {
+		class FailsOnUnassigned extends FileTasksAdapter {
+			async _mutate(owner, fn) {
+				if (owner === UNASSIGNED) throw new Error('made-up lock timeout');
+				return super._mutate(owner, fn);
+			}
+		}
+		const archive = await readArchive(s.store, s.board);
+		const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
+		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FailsOnUnassigned(s.team) }), (e) => {
+			assert.deepEqual(e.written, ['alice']);
+			assert.equal(e.inProgress, UNASSIGNED);
+			return true;
+		});
+		const onlyBob = new Set(['bob']); // alice is set inactive before the rerun
+		const existing = await readExisting(s.team, onlyBob);
+		assert.equal(existing.byOwner.get('alice')?.size, 3);
+		assert.throws(() => planCopy(archive, { memberNames: onlyBob, existing }), (e) => e.code === 'already-copied' && /different owner/.test(e.message));
+	} finally {
+		s.cleanup();
+	}
+});
+
+test('projects.json with an array at its root is refused by the dry run and by the apply, nothing written', async () => {
+	const s = await sandbox();
+	try {
+		const archive = await readArchive(s.store, s.board);
+		const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
+		writeFileSync(join(s.team, 'projects.json'), JSON.stringify([{ code: 'keep', name: 'Kept', status: 'active' }]));
+		await assert.rejects(readExisting(s.team, NAMES), (e) => e instanceof CopyError && e.code === 'damaged');
+		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FileTasksAdapter(s.team) }), (e) => e.code === 'damaged');
+		assert.ok(Array.isArray(JSON.parse(readFileSync(join(s.team, 'projects.json'), 'utf8'))));
+		for (const o of [UNASSIGNED, 'alice', 'bob']) assert.deepEqual(lists(s, o), { open: [], done: [] });
 	} finally {
 		s.cleanup();
 	}

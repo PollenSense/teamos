@@ -151,14 +151,24 @@ export function formatPlan(plan) {
 	].join('\n');
 }
 
-/** Every task id and `linearId` in every todo and done file of the team (members and Unassigned). */
-export async function readExisting(teamDir, memberNames) {
+/**
+ * Every task id and `linearId` in every todo and done file of the team: Unassigned and every folder under
+ * `members/`, inactive members included, so an issue copied to someone who has since left still counts as copied.
+ * `memberNames` is not used to pick the files (the active set only decides assignment in `planCopy`).
+ */
+export async function readExisting(teamDir, _memberNames) {
 	const taskIds = new Set();
 	const taskLinear = new Map();
 	const linearIds = new Set();
 	const byOwner = new Map();
 	const files = [[UNASSIGNED, join(teamDir, 'tasks', 'unassigned.json')], [UNASSIGNED, join(teamDir, 'tasks', 'unassigned-done.json')]];
-	for (const m of memberNames) files.push([m, join(teamDir, 'members', m, 'todo.json')], [m, join(teamDir, 'members', m, 'todo-done.json')]);
+	let folders = [];
+	try {
+		folders = (await readdir(join(teamDir, 'members'), { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+	} catch (err) {
+		if (err.code !== 'ENOENT') throw err;
+	}
+	for (const m of folders) files.push([m, join(teamDir, 'members', m, 'todo.json')], [m, join(teamDir, 'members', m, 'todo-done.json')]);
 	for (const [owner, f] of files) {
 		let data;
 		try {
@@ -177,13 +187,22 @@ export async function readExisting(teamDir, memberNames) {
 			}
 		}
 	}
-	let projects = [];
+	let manifest = { projects: [] };
 	try {
-		projects = JSON.parse(await readFile(join(teamDir, 'projects.json'), 'utf-8')).projects ?? [];
+		manifest = JSON.parse(await readFile(join(teamDir, 'projects.json'), 'utf-8'));
 	} catch (err) {
 		if (err.code !== 'ENOENT') throw new CopyError('damaged', 'projects.json cannot be read as JSON');
 	}
+	checkManifest(manifest);
+	const projects = manifest.projects ?? [];
 	return { taskIds, taskLinear, linearIds, byOwner, projects };
+}
+
+/** `projects.json` must be an object whose `projects`, when present, is a list (an array at the root would lose new projects). */
+function checkManifest(manifest) {
+	if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest) || (manifest.projects !== undefined && !Array.isArray(manifest.projects))) {
+		throw new CopyError('damaged', 'projects.json has no projects list; nothing written');
+	}
 }
 
 /**
@@ -191,7 +210,9 @@ export async function readExisting(teamDir, memberNames) {
  * projects (codes already present are left alone), then each owner's two lists under the adapter's lock, skipping
  * owners in `plan.complete`. Inside the lock every owner's files are checked again for a `linearId` of this copy, so a
  * second run started in between is refused before it writes. Returns the owners written; on a failure the error
- * carries `written` (the owners done before it), and a new run finishes the rest.
+ * carries `written` (the owners done before it) and `inProgress` (the owner being written: its two files are written
+ * one after the other, so it may hold only its open tasks; a new run refuses that owner until it is finished or undone
+ * by hand).
  *
  * `projects.json` is written without the tasks lock: run the copy with member cycles paused (maintenance rewrites it).
  */
@@ -214,9 +235,7 @@ export async function applyCopy(plan, { teamDir, adapter }) {
 		} catch (err) {
 			if (err.code !== 'ENOENT') throw new CopyError('damaged', 'projects.json cannot be read as JSON');
 		}
-		if (manifest === null || typeof manifest !== 'object' || (manifest.projects !== undefined && !Array.isArray(manifest.projects))) {
-			throw new CopyError('damaged', 'projects.json has no projects list; nothing written');
-		}
+		checkManifest(manifest);
 		const have = new Set((manifest.projects ?? []).map((p) => p.code));
 		manifest.projects = [...(manifest.projects ?? []), ...plan.newProjects.filter((p) => !have.has(p.code))];
 		const tmp = `${path}.tmp-${process.pid}`;
@@ -240,6 +259,7 @@ export async function applyCopy(plan, { teamDir, adapter }) {
 			});
 		} catch (err) {
 			err.written = [...written];
+			err.inProgress = owner;
 			throw err;
 		}
 		written.push(owner);

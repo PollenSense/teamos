@@ -11,7 +11,9 @@
  * issue of the archive is already on a task.
  *
  * Run it with member cycles paused: maintenance also rewrites `projects.json`. If an apply stops part-way (a lock
- * timeout, a full disk), run it again: owners already written in full are skipped and the rest are written.
+ * timeout, a full disk), it names the owners written and the owner it was writing. The owner it was writing may be
+ * partly written (open tasks without the finished ones): finish or undo that owner by hand, then run it again; owners
+ * written in full are skipped and the rest are written.
  *
  * Prints counts only: no title, text or address. Exit 0 ok, 1 refused or a write failed, 2 usage.
  */
@@ -71,7 +73,12 @@ try {
 } catch (err) {
 	if (Array.isArray(err.written)) {
 		const names = err.written.map((o) => (o === '_unassigned' ? 'Unassigned' : o));
-		process.stderr.write(`written before the stop: ${names.length ? names.join(', ') : 'none'} (run again to finish the rest)\n`);
+		process.stderr.write(`written before the stop: ${names.length ? names.join(', ') : 'none'}\n`);
+		if (err.inProgress !== undefined) {
+			const who = err.inProgress === '_unassigned' ? 'Unassigned' : err.inProgress;
+			process.stderr.write(`may be partly written: ${who}; finish or undo by hand before rerunning\n`);
+		}
+		process.stderr.write('run again to finish the rest\n');
 	}
 	if (err instanceof CopyError) {
 		process.stderr.write(`refused (${err.code}): ${err.message}\n`);
