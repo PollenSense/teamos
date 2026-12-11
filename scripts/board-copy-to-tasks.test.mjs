@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BoardStore } from './lib/board/index.mjs';
-import { CopyError, applyCopy, planCopy, readArchive, readExisting, stopLines } from './lib/board-copy/copy.mjs';
-import { FileTasksAdapter, UNASSIGNED } from './lib/tasks/file.mjs';
+import { CopyError, applyCopy, formatPlan, planCopy, readArchive, readExisting, stopLines } from './lib/board-copy/copy.mjs';
+import { FileTasksAdapter, UNASSIGNED, wakesMember } from './lib/tasks/file.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'board-copy-to-tasks.mjs');
@@ -139,23 +139,47 @@ test('parked (Van 2026-12-11): an open issue archived in Linear goes, with its o
 	const s = await sandbox();
 	try {
 		await s.store.writeIssue(issue('PSE-8', { assignee: 'bob', project: 'unused', status: 'Backlog', statusType: 'backlog', archived: '2026-03-02T00:00:00.000Z' }), { expect: 'new' });
+		await s.store.writeIssue(issue('PSE-10', { created: '2025-01-10T00:00:00.000Z', assignee: 'alice', status: 'Started', statusType: 'started', archived: '2026-03-02T00:00:00.000Z' }), { expect: 'new' });
 		await s.store.writeIssue(issue('PSE-9', { assignee: 'alice', project: 'old', status: 'Done', statusType: 'completed', completed: '2025-06-01T00:00:00.000Z', archived: '2026-03-02T00:00:00.000Z' }), { expect: 'new' });
 		const plan = await copy(s);
-		assert.equal(plan.parked, 1);
+		assert.equal(plan.parked, 2);
+		assert.match(formatPlan(plan), /^parked: 2 open issue\(s\) archived in Linear go to project oldJiraBacklog \(paused\)$/m);
 		const projects = JSON.parse(readFileSync(join(s.team, 'projects.json'), 'utf8')).projects;
 		const parked = projects.find((p) => p.code === 'oldJiraBacklog');
 		assert.equal(parked.name, 'Old Jira backlog');
 		assert.equal(parked.status, 'paused');
-		assert.match(parked.description, /^1 open issue/);
+		assert.match(parked.description, /^2 open issue/);
 		assert.ok(!projects.some((p) => p.code === 'unused'), 'a project named only by a parked task is not copied');
 		assert.equal(plan.unusedProjects, 1);
 		const t8 = byLinear(lists(s, 'bob').open, 'PSE-8');
 		assert.equal(t8.projectCode, 'oldJiraBacklog');
 		assert.equal(t8.stage, 'backlog');
-		assert.match(t8.notes, /Parked: archived in Linear 2026-03-02; Linear project unused\./);
+		assert.match(t8.notes, /Parked: archived in Linear 2026-03-02; Linear stage backlog; Linear project unused\./);
+		const t0 = byLinear(lists(s, 'alice').open, 'PSE-10');
+		assert.equal(t0.stage, 'backlog', 'a parked task never wakes its owner');
+		assert.equal(wakesMember(t0), false);
 		assert.equal(byLinear(lists(s, 'alice').done, 'PSE-9').projectCode, 'old');
 	} finally {
 		s.cleanup();
+	}
+});
+
+test('parked: the parked code already in projects.json but not paused, or used by a Linear project, is refused before any write', async () => {
+	const s = await sandbox({ projectsJson: { projects: [{ code: 'oldJiraBacklog', name: 'Old Jira backlog', status: 'active' }] } });
+	try {
+		const before = readFileSync(join(s.team, 'projects.json'), 'utf8');
+		await assert.rejects(copy(s), (e) => e instanceof CopyError && e.code === 'project-check');
+		assert.equal(readFileSync(join(s.team, 'projects.json'), 'utf8'), before);
+	} finally {
+		s.cleanup();
+	}
+	const t = await sandbox();
+	try {
+		await t.store.writeProject({ fields: { code: 'oldJiraBacklog', name: 'Clash', statusType: 'started', status: 'In Progress', source: { system: 'linear' } }, body: '' }, { expect: 'new' });
+		await assert.rejects(copy(t), (e) => e instanceof CopyError && e.code === 'project-check');
+		assert.equal(lists(t, 'alice').open.length, 0);
+	} finally {
+		t.cleanup();
 	}
 });
 

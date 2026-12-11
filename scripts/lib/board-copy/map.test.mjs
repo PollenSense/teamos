@@ -156,14 +156,17 @@ test('notes: a comment from outside the team or a bot shows no name (notes go in
 	assert.equal(authorOf('linear:x'), 'unknown');
 });
 
-test('parked (Van 2026-12-11): open + archived in Linear = parked project, owner and stage kept, Linear project in the notes', () => {
+test('parked (Van 2026-12-11): open + archived in Linear = parked project in backlog, owner kept, Linear stage and project in the notes', () => {
 	const r = taskOf(issue({ assignee: 'alice', project: 'demo', archived: '2026-03-02T10:00:00.000Z' }), ctx());
 	assert.equal(r.task.projectCode, PARKED.code);
 	assert.equal(r.owner, 'alice');
-	assert.equal(r.task.stage, 'todo');
+	assert.equal(r.task.stage, 'backlog');
 	assert.equal(r.open, true);
 	assert.deepEqual(r.dropped, []);
-	assert.match(r.task.notes, /^Copied from Linear ZZ-9; full text: board\/issues\/ZZ\/ZZ-9\.md\nParked: archived in Linear 2026-03-02; Linear project demo\./);
+	assert.match(r.task.notes, /^Copied from Linear ZZ-9; full text: board\/issues\/ZZ\/ZZ-9\.md\nParked: archived in Linear 2026-03-02; Linear stage todo; Linear project demo\./);
+	const started = taskOf(issue({ statusType: 'started', status: 'In Progress', archived: '2026-03-02T10:00:00.000Z' }), ctx());
+	assert.equal(started.task.stage, 'backlog');
+	assert.match(started.task.notes, /Linear stage in_progress;/);
 	const none = taskOf(issue({ archived: '2026-03-02T10:00:00.000Z' }), ctx());
 	assert.equal(none.task.projectCode, PARKED.code);
 	assert.match(none.task.notes, /no Linear project\./);

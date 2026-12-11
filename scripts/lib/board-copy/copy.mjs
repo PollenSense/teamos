@@ -71,8 +71,12 @@ export function planCopy({ issues, projects }, { memberNames, existing }) {
 	const openIds = new Set(issues.filter((i) => isOpenStage(stageOf(i.fields))).map((i) => i.fields.id));
 
 	const existingCodes = new Map(existing.projects.map((p) => [p.code, p]));
+	const parkedEntry = existingCodes.get(PARKED.code);
+	if (parkedEntry && parkedEntry.status !== PARKED.status) {
+		throw new CopyError('project-check', `projects.json already has ${PARKED.code} with status ${parkedEntry.status}; the parked project must be ${PARKED.status}`);
+	}
 	const archived = new Map(projects.map((p) => [p.fields.code, p]));
-	archived.delete(PARKED.code); // the parked project is made here, never copied from Linear
+	if (archived.has(PARKED.code)) throw new CopyError('project-check', `a Linear project uses the parked project's code ${PARKED.code}`);
 	const parked = issues.filter((i) => isParked(i.fields)).length;
 	const projectCodes = new Set([...existingCodes.keys(), ...archived.keys()]);
 

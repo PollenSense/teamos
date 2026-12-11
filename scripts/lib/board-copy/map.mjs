@@ -48,8 +48,8 @@ const NOTES_LIMIT = 6000;
 
 /**
  * The parked project (Van, 2026-12-11): an issue that is still open but was archived in Linear is copied as open, into
- * this paused project, out of the active views until someone triages it. Its Linear project, if any, is named in the
- * notes instead. Finished issues keep their own project whether archived or not.
+ * this paused project, out of the active views until someone triages it. Its stage is `backlog` (open, but never work
+ * that wakes the owner); its Linear stage and project, if any, are named in the notes instead. Finished issues keep their own project whether archived or not.
  */
 export const PARKED = { code: 'oldJiraBacklog', name: 'Old Jira backlog', status: 'paused' };
 
@@ -80,7 +80,7 @@ export function archivePathOf(fields) {
 export function notesOf(fields, { body = '', entries = [], open }) {
 	let pointer = `Copied from Linear ${fields.id}; full text: ${archivePathOf(fields)}`;
 	if (isParked(fields)) {
-		pointer += `\nParked: archived in Linear ${String(fields.archived).slice(0, 10)}; ${fields.project ? `Linear project ${fields.project}` : 'no Linear project'}.`;
+		pointer += `\nParked: archived in Linear ${String(fields.archived).slice(0, 10)}; Linear stage ${stageOf(fields)}; ${fields.project ? `Linear project ${fields.project}` : 'no Linear project'}.`;
 	}
 	if (!open) return pointer;
 	const parts = [pointer];
@@ -115,7 +115,8 @@ export function closedAtOf(fields) {
  * so `blocked` is set only while a blocking issue is still open.
  */
 export function taskOf({ fields, body, entries }, { memberNames, taskIds, openIds, projectCodes }) {
-	const stage = stageOf(fields);
+	const parked = isParked(fields);
+	const stage = parked ? 'backlog' : stageOf(fields);
 	const open = isOpenStage(stage);
 	const id = taskIdOf(fields);
 	const dropped = [];
@@ -127,7 +128,7 @@ export function taskOf({ fields, body, entries }, { memberNames, taskIds, openId
 		notes: notesOf(fields, { body, entries, open }),
 		linearId: fields.id,
 	};
-	if (isParked(fields)) task.projectCode = PARKED.code;
+	if (parked) task.projectCode = PARKED.code;
 	else if (fields.project) {
 		if (projectCodes.has(fields.project)) task.projectCode = fields.project;
 		else dropped.push(`project ${fields.project}`);
