@@ -135,6 +135,30 @@ test('point 4: projects named by an issue are added; a finished project with ope
 	}
 });
 
+test('parked (Van 2026-12-11): an open issue archived in Linear goes, with its owner, to the paused parked project; a finished one keeps its project', async () => {
+	const s = await sandbox();
+	try {
+		await s.store.writeIssue(issue('PSE-8', { assignee: 'bob', project: 'unused', status: 'Backlog', statusType: 'backlog', archived: '2026-03-02T00:00:00.000Z' }), { expect: 'new' });
+		await s.store.writeIssue(issue('PSE-9', { assignee: 'alice', project: 'old', status: 'Done', statusType: 'completed', completed: '2025-06-01T00:00:00.000Z', archived: '2026-03-02T00:00:00.000Z' }), { expect: 'new' });
+		const plan = await copy(s);
+		assert.equal(plan.parked, 1);
+		const projects = JSON.parse(readFileSync(join(s.team, 'projects.json'), 'utf8')).projects;
+		const parked = projects.find((p) => p.code === 'oldJiraBacklog');
+		assert.equal(parked.name, 'Old Jira backlog');
+		assert.equal(parked.status, 'paused');
+		assert.match(parked.description, /^1 open issue/);
+		assert.ok(!projects.some((p) => p.code === 'unused'), 'a project named only by a parked task is not copied');
+		assert.equal(plan.unusedProjects, 1);
+		const t8 = byLinear(lists(s, 'bob').open, 'PSE-8');
+		assert.equal(t8.projectCode, 'oldJiraBacklog');
+		assert.equal(t8.stage, 'backlog');
+		assert.match(t8.notes, /Parked: archived in Linear 2026-03-02; Linear project unused\./);
+		assert.equal(byLinear(lists(s, 'alice').done, 'PSE-9').projectCode, 'old');
+	} finally {
+		s.cleanup();
+	}
+});
+
 test('point 4: an open task naming an existing finished project is refused before any write', async () => {
 	const s = await sandbox({ projectsJson: { projects: [{ code: 'demo', name: 'Demo', status: 'completed' }] } });
 	try {

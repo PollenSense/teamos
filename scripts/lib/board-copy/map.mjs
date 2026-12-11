@@ -46,6 +46,28 @@ export function ownerOf(fields, memberNames) {
 
 const NOTES_LIMIT = 6000;
 
+/**
+ * The parked project (Van, 2026-12-11): an issue that is still open but was archived in Linear is copied as open, into
+ * this paused project, out of the active views until someone triages it. Its Linear project, if any, is named in the
+ * notes instead. Finished issues keep their own project whether archived or not.
+ */
+export const PARKED = { code: 'oldJiraBacklog', name: 'Old Jira backlog', status: 'paused' };
+
+/** True for an open issue that was archived in Linear: it goes to the parked project. */
+export function isParked(fields) {
+	return typeof fields.archived === 'string' && fields.archived !== '' && isOpenStage(stageOf(fields));
+}
+
+/** The `projects.json` entry of the parked project, for `count` parked tasks. */
+export function parkedProjectOf(count) {
+	return {
+		code: PARKED.code,
+		name: PARKED.name,
+		description: `${count} open issue(s) that had been archived in Linear before the copy; parked here, out of the active views, until triaged. Each task's notes name its Linear project.`,
+		status: PARKED.status,
+	};
+}
+
 /** Where the full text stays: the archive file, relative to the team folder. */
 export function archivePathOf(fields) {
 	return `board/issues/${fields.team}/${fields.id}.md`;
@@ -56,7 +78,10 @@ export function archivePathOf(fields) {
  * a pointer to the archive file. Finished tasks get only the pointer, so the done files stay small.
  */
 export function notesOf(fields, { body = '', entries = [], open }) {
-	const pointer = `Copied from Linear ${fields.id}; full text: ${archivePathOf(fields)}`;
+	let pointer = `Copied from Linear ${fields.id}; full text: ${archivePathOf(fields)}`;
+	if (isParked(fields)) {
+		pointer += `\nParked: archived in Linear ${String(fields.archived).slice(0, 10)}; ${fields.project ? `Linear project ${fields.project}` : 'no Linear project'}.`;
+	}
 	if (!open) return pointer;
 	const parts = [pointer];
 	if (body.trim()) parts.push(body.trim());
@@ -102,7 +127,8 @@ export function taskOf({ fields, body, entries }, { memberNames, taskIds, openId
 		notes: notesOf(fields, { body, entries, open }),
 		linearId: fields.id,
 	};
-	if (fields.project) {
+	if (isParked(fields)) task.projectCode = PARKED.code;
+	else if (fields.project) {
 		if (projectCodes.has(fields.project)) task.projectCode = fields.project;
 		else dropped.push(`project ${fields.project}`);
 	}

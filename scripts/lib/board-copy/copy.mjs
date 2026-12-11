@@ -9,7 +9,7 @@
 import { readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { UNASSIGNED } from '../tasks/file.mjs';
-import { projectOf, stageOf, isOpenStage, taskIdOf, taskOf } from './map.mjs';
+import { PARKED, isParked, parkedProjectOf, projectOf, stageOf, isOpenStage, taskIdOf, taskOf } from './map.mjs';
 
 export class CopyError extends Error {
 	constructor(code, message) {
@@ -72,6 +72,8 @@ export function planCopy({ issues, projects }, { memberNames, existing }) {
 
 	const existingCodes = new Map(existing.projects.map((p) => [p.code, p]));
 	const archived = new Map(projects.map((p) => [p.fields.code, p]));
+	archived.delete(PARKED.code); // the parked project is made here, never copied from Linear
+	const parked = issues.filter((i) => isParked(i.fields)).length;
 	const projectCodes = new Set([...existingCodes.keys(), ...archived.keys()]);
 
 	const owners = new Map(); // owner (member name or UNASSIGNED) -> { open: [], done: [] }
@@ -119,6 +121,10 @@ export function planCopy({ issues, projects }, { memberNames, existing }) {
 			skippedCodes.push(code);
 			continue;
 		}
+		if (code === PARKED.code) {
+			newProjects.push(parkedProjectOf(parked));
+			continue;
+		}
 		newProjects.push(projectOf(archived.get(code).fields, { body: archived.get(code).body, hasOpenTasks }));
 	}
 
@@ -127,7 +133,7 @@ export function planCopy({ issues, projects }, { memberNames, existing }) {
 	const orphaned = [...used].filter(([code, open]) => open && FINISHED.has(finalStatus.get(code))).map(([code]) => code);
 	if (orphaned.length) throw new CopyError('project-check', `${orphaned.length} project(s) with open tasks would be archived by maintenance`);
 
-	return { owners, complete, newProjects, skippedCodes, unusedProjects: archived.size - [...archived.keys()].filter((c) => used.has(c)).length, dropped, blocked, parents, links };
+	return { owners, complete, newProjects, skippedCodes, parked, unusedProjects: archived.size - [...archived.keys()].filter((c) => used.has(c)).length, dropped, blocked, parents, links };
 }
 
 /** Counts only: no title, text, name of a person outside the member list, or address. */
@@ -146,8 +152,9 @@ export function formatPlan(plan) {
 		`tasks: ${open + done} (open ${open}, finished ${done}); blocked ${plan.blocked}, with parent ${plan.parents}, links ${plan.links}`,
 		...lines,
 		...(plan.complete?.size ? [`owners already written by an earlier run (skipped): ${plan.complete.size}`] : []),
+		`parked: ${plan.parked} open issue(s) archived in Linear go to project ${PARKED.code} (${PARKED.status})`,
 		`dropped references: ${Object.entries(plan.dropped).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`,
-		`projects: ${plan.newProjects.length} new (${Object.entries(byStatus).sort().map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}), ${plan.skippedCodes.length} already in projects.json, ${plan.unusedProjects} archived but named by no issue (not copied)`,
+		`projects: ${plan.newProjects.length} new (${Object.entries(byStatus).sort().map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}), ${plan.skippedCodes.length} already in projects.json, ${plan.unusedProjects} archived but named by no task (not copied; a parked task names its Linear project in its notes)`,
 	].join('\n');
 }
 

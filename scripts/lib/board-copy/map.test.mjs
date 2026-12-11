@@ -2,7 +2,7 @@
 // project. Made-up data only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { authorOf, closedAtOf, notesOf, ownerOf, priorityOf, projectOf, stageOf, taskIdOf, taskOf } from './map.mjs';
+import { PARKED, authorOf, closedAtOf, isParked, notesOf, ownerOf, parkedProjectOf, priorityOf, projectOf, stageOf, taskIdOf, taskOf } from './map.mjs';
 
 const ctx = (over = {}) => ({
 	memberNames: new Set(['alice', 'bob']),
@@ -154,4 +154,36 @@ test('notes: a comment from outside the team or a bot shows no name (notes go in
 	assert.match(notes, /t3 Made Up Staff\nthree/);
 	assert.equal(authorOf(undefined), 'unknown');
 	assert.equal(authorOf('linear:x'), 'unknown');
+});
+
+test('parked (Van 2026-12-11): open + archived in Linear = parked project, owner and stage kept, Linear project in the notes', () => {
+	const r = taskOf(issue({ assignee: 'alice', project: 'demo', archived: '2026-03-02T10:00:00.000Z' }), ctx());
+	assert.equal(r.task.projectCode, PARKED.code);
+	assert.equal(r.owner, 'alice');
+	assert.equal(r.task.stage, 'todo');
+	assert.equal(r.open, true);
+	assert.deepEqual(r.dropped, []);
+	assert.match(r.task.notes, /^Copied from Linear ZZ-9; full text: board\/issues\/ZZ\/ZZ-9\.md\nParked: archived in Linear 2026-03-02; Linear project demo\./);
+	const none = taskOf(issue({ archived: '2026-03-02T10:00:00.000Z' }), ctx());
+	assert.equal(none.task.projectCode, PARKED.code);
+	assert.match(none.task.notes, /no Linear project\./);
+	// An unknown project is not counted as dropped when parked: the notes keep its code.
+	assert.deepEqual(taskOf(issue({ project: 'gone', archived: '2026-03-02T10:00:00.000Z' }), ctx()).dropped, []);
+});
+
+test('parked: finished or not archived issues are not parked', () => {
+	assert.equal(isParked({ statusType: 'completed', archived: '2026-03-02T00:00:00.000Z' }), false);
+	assert.equal(isParked({ statusType: 'canceled', archived: '2026-03-02T00:00:00.000Z' }), false);
+	assert.equal(isParked({ statusType: 'backlog' }), false);
+	assert.equal(isParked({ statusType: 'backlog', archived: '' }), false);
+	assert.equal(isParked({ statusType: 'started', status: 'In Progress', archived: '2026-03-02T00:00:00.000Z' }), true);
+	const done = taskOf(issue({ statusType: 'completed', status: 'Done', project: 'demo', archived: '2026-03-02T00:00:00.000Z' }), ctx());
+	assert.equal(done.task.projectCode, 'demo');
+	assert.doesNotMatch(done.task.notes, /Parked/);
+});
+
+test('parked project entry: paused, counted description', () => {
+	const p = parkedProjectOf(134);
+	assert.deepEqual([p.code, p.name, p.status], ['oldJiraBacklog', 'Old Jira backlog', 'paused']);
+	assert.match(p.description, /^134 open issue\(s\)/);
 });
