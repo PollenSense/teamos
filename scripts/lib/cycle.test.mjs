@@ -55,3 +55,18 @@ test('buildCyclePrompt carries the state-budget warning only when state.md is ac
 		assert.ok(stateHeadingIdx !== -1 && warningIdx > stateHeadingIdx);
 	});
 });
+
+test('buildCyclePrompt shows projects.json as one line per project, not the whole file', async () => {
+	await withTeam('state', async (teamDir) => {
+		await writeFile(
+			join(teamDir, 'projects.json'),
+			JSON.stringify({ projects: [{ code: 'renewals', name: 'Renewals', status: 'active', description: 'SECRET-LONG-DESCRIPTION' }] }),
+			'utf-8',
+		);
+		const adapters = { messaging: new FileMessagingAdapter(teamDir) };
+		const { prompt } = await buildCyclePrompt({ name: 'alice', title: 'Tester' }, 'today', teamDir, adapters);
+		assert.match(prompt, /## Projects\n\n- `renewals`: Renewals \(active\)\n/);
+		assert.doesNotMatch(prompt, /SECRET-LONG-DESCRIPTION/);
+		assert.match(prompt, /team\/projects\.json/);
+	});
+});

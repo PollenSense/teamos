@@ -135,3 +135,17 @@ test('buildWrapUpPrompt asks for a cycle-style wrap-up and lists leftovers only 
 	assert.match(withLeft, /uncommitted in the shared checkout/);
 	assert.match(withLeft, / M src\/a\.ts/);
 });
+
+test('buildChatPrompt shows projects.json as one line per project, not the whole file', async () => {
+	await withTeam(async (dir) => {
+		await writeFile(
+			join(dir, 'projects.json'),
+			JSON.stringify({ projects: [{ code: 'renewals', name: 'Renewals', status: 'active', description: 'SECRET-LONG-DESCRIPTION' }] }),
+			'utf-8',
+		);
+		const messaging = new FileMessagingAdapter(dir);
+		const prompt = await buildChatPrompt({ name: 'ada', title: 'Engineer' }, dir, { messaging }, { human: 'nate' });
+		assert.match(prompt, /## Projects\n\n- `renewals`: Renewals \(active\)\n/);
+		assert.doesNotMatch(prompt, /SECRET-LONG-DESCRIPTION/);
+	});
+});
