@@ -52,7 +52,13 @@ async function gh(url) {
 	});
 	if (res.status === 404) return { status: 404, body: null, link: null };
 	if (!res.ok) throw new Error(`GitHub answered ${res.status} for ${new URL(url, API).pathname}`);
-	return { status: res.status, body: await res.json(), link: res.headers.get('link') };
+	let body;
+	try {
+		body = await res.json();
+	} catch {
+		throw new Error(`GitHub answered ${res.status} with a body that is not JSON for ${new URL(url, API).pathname}`);
+	}
+	return { status: res.status, body, link: res.headers.get('link') };
 }
 
 async function getPull(repo, number) {
@@ -78,7 +84,7 @@ async function commitsByApi(repo, branch) {
 }
 
 function commitsByClone(repo, path, branch) {
-	const raw = execFileSync('git', ['-C', path, 'log', `origin/${branch}`, '--format=%H%x00%B%x1e'], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
+	const raw = execFileSync('git', ['-C', path, '-c', 'log.showSignature=false', 'log', '--no-show-signature', `origin/${branch}`, '--format=%H%x00%B%x1e'], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
 	return raw
 		.split('\x1e')
 		.map((r) => r.replace(/^\n/, ''))

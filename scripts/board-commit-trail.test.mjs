@@ -29,6 +29,8 @@ test('id matcher: whole tokens, any case, only copied ids', () => {
 test('merged pull requests only, inside the org', () => {
 	const t = { prs: [pr('pollen', 1), pr('pollen', 2, 'closed'), { ...pr('x', 3), url: 'https://github.com/other/x/pull/3' }, { repo: 'pollen', number: '4', state: 'merged' }] };
 	assert.deepEqual(mergedPrsOf(t), [{ repo: 'pollen', number: 1 }]);
+	const lower = { prs: [{ url: 'https://github.com/pollensense/allergenkit/pull/5', repo: 'allergenkit', number: 5, state: 'merged' }] };
+	assert.deepEqual(mergedPrsOf(lower), [{ repo: 'AllergenKit', number: 5 }], 'owner and repo in another case');
 	assert.deepEqual(mergedPrsOf({}), []);
 });
 
@@ -45,7 +47,7 @@ test('merge shas: each pull request read once; not merged and not found counted'
 });
 
 test('trail: linear first in prs order, scan after, one entry per repo+sha', () => {
-	const byPr = new Map([['pollen#1', sha(1)], ['AllergenKit#2', sha(2)]]);
+	const byPr = new Map([['pollen#1', sha(1)], ['allergenkit#2', sha(2)]]);
 	const byId = scanCommits(
 		[
 			{ repo: 'pollen', sha: sha(1), message: 'Merge pull request #1 from PollenSense/pse-7-x' },
@@ -62,6 +64,21 @@ test('trail: linear first in prs order, scan after, one entry per repo+sha', () 
 		{ repo: 'particlehunter-backend', sha: sha(1), foundBy: 'scan' },
 	]);
 	assert.deepEqual(trailOf({ linearId: 'PSE-8' }, { byPr, byId }), []);
+	// Linear's spelling of the repo in another case: the merge commit is listed once, as linear.
+	const byPr2 = new Map([['allergenkit#2', sha(2)]]);
+	const byId2 = scanCommits([{ repo: 'AllergenKit', sha: sha(2), message: 'Merge pull request #2 from PollenSense/pse-7' }], idMatcher(['PSE-7']));
+	assert.deepEqual(trailOf({ linearId: 'PSE-7', prs: [{ url: 'https://github.com/PollenSense/allergenkit/pull/2', repo: 'allergenkit', number: 2, state: 'merged' }] }, { byPr: byPr2, byId: byId2 }), [
+		{ repo: 'AllergenKit', sha: sha(2), foundBy: 'linear' },
+	]);
+	// Scanned commits come in a fixed order whatever order the source gave.
+	const mixed = [
+		{ repo: 'AllergenKit', sha: sha(9), message: 'PSE-7' },
+		{ repo: 'pollen', sha: sha(6), message: 'PSE-7' },
+		{ repo: 'pollen', sha: sha(4), message: 'PSE-7' },
+	];
+	const order = (list) => trailOf({ linearId: 'PSE-7' }, { byPr: new Map(), byId: scanCommits(list, idMatcher(['PSE-7'])) }).map((c) => `${c.repo}:${c.sha.slice(-1)}`);
+	assert.deepEqual(order(mixed), ['pollen:4', 'pollen:6', 'AllergenKit:9']);
+	assert.deepEqual(order([...mixed].reverse()), order(mixed));
 });
 
 test('next link from a GitHub Link header', () => {
@@ -101,6 +118,11 @@ test('apply: sets and clears only commits on copied tasks; a second run changes 
 		const first = await applyTrail(owners, { adapter, byPr, byId });
 		assert.equal(first.changed, 3);
 		const open = s.read('members/alice/todo.json');
+		const without = (t) => {
+			const { commits, ...rest } = t;
+			return rest;
+		};
+		assert.deepEqual(open.map(without), JSON.parse(before).items.map(without), 'only commits changes');
 		assert.deepEqual(open[0].commits, [{ repo: 'pollen', sha: sha(1), foundBy: 'linear' }]);
 		assert.equal(open[1].commits, undefined, 'a task without linearId is never touched');
 		assert.equal(open[0].title, 'Made-up one');
@@ -163,6 +185,9 @@ test('CLI: dry run then apply, pollen from a local clone, the rest by API with p
 		git(origin, 'init', '-q');
 		git(origin, 'commit', '-q', '--allow-empty', '-m', 'Merge pull request #9 from PollenSense/pse-2-thing\n\nbody line');
 		const head = git(origin, 'rev-parse', 'HEAD').trim();
+		git(origin, 'commit', '-q', '--allow-empty', '-m', 'Unrelated subject\n\nThe body names PSE-1.');
+		const second = git(origin, 'rev-parse', 'HEAD').trim();
+		git(origin, 'config', 'log.showSignature', 'true'); // must not change what the script reads
 		execFileSync('git', ['clone', '-q', origin, join(s.root, 'clone')]);
 
 		const env = { GITHUB_TOKEN: 'made-up-token', BOARD_TRAIL_API: gh.api };
@@ -171,9 +196,9 @@ test('CLI: dry run then apply, pollen from a local clone, the rest by API with p
 		assert.equal(dry.code, 0, dry.err);
 		assert.match(dry.out, /copied tasks: 3 with 2 owner\(s\)/);
 		assert.match(dry.out, /pull requests: 2 merged in Linear; merge commit found 1, not merged on GitHub 0, not found 1/);
-		assert.match(dry.out, /scan pollen \(main, local clone\): 1 commit\(s\), 1 name a copied issue/);
+		assert.match(dry.out, /scan pollen \(main, local clone\): 2 commit\(s\), 2 name a copied issue/);
 		assert.match(dry.out, /scan AllergenKit \(main, API\): 2 commit\(s\), 1 name a copied issue/);
-		assert.match(dry.out, /trail: 3 of 3 task\(s\) get commits \(linear 1, scan 2\); 3 task\(s\) change/);
+		assert.match(dry.out, /trail: 3 of 3 task\(s\) get commits \(linear 1, scan 3\); 3 task\(s\) change/);
 		assert.match(dry.out, /dry run: nothing written/);
 		assert.ok(!gh.hits.some((h) => h.startsWith('/repos/PollenSense/pollen/commits')), 'pollen is read from the clone');
 		assert.equal(s.read('members/alice/todo.json')[0].commits, undefined);
@@ -182,7 +207,11 @@ test('CLI: dry run then apply, pollen from a local clone, the rest by API with p
 		assert.equal(done.code, 0, done.err);
 		assert.deepEqual(s.read('members/alice/todo-done.json')[0].commits, [{ repo: 'pollen', sha: head, foundBy: 'scan' }]);
 		assert.deepEqual(s.read('tasks/unassigned.json')[0].commits, [{ repo: 'AllergenKit', sha: sha(8), foundBy: 'scan' }]);
-		assert.ok(!/PSE-|made-up|Made-up/.test(done.out + done.err), 'counts only');
+		assert.deepEqual(s.read('members/alice/todo.json')[0].commits, [
+			{ repo: 'pollen', sha: sha(1), foundBy: 'linear' },
+			{ repo: 'pollen', sha: second, foundBy: 'scan' },
+		], 'an id in a commit body counts');
+		assert.ok(!/PSE-|made-up|Made-up/.test(dry.out + dry.err + done.out + done.err), 'counts only, no token');
 
 		const bad = await run(args, { ...env, GITHUB_TOKEN: 'wrong' });
 		assert.equal(bad.code, 1);

@@ -40,8 +40,8 @@ export function mergedPrsOf(task) {
 	const out = [];
 	for (const pr of Array.isArray(task?.prs) ? task.prs : []) {
 		if (pr?.state !== 'merged' || !Number.isInteger(pr.number) || typeof pr.repo !== 'string') continue;
-		if (typeof pr.url === 'string' && !pr.url.startsWith(`https://github.com/${GITHUB_ORG}/`)) continue;
-		out.push({ repo: pr.repo, number: pr.number });
+		if (typeof pr.url === 'string' && !pr.url.toLowerCase().startsWith(`https://github.com/${GITHUB_ORG.toLowerCase()}/`)) continue;
+		out.push({ repo: repoName(pr.repo), number: pr.number });
 	}
 	return out;
 }
@@ -53,7 +53,7 @@ export function mergedPrsOf(task) {
  */
 export async function readMergeShas(tasks, getPull) {
 	const keys = new Map();
-	for (const t of tasks) for (const pr of mergedPrsOf(t)) keys.set(`${pr.repo}#${pr.number}`, pr);
+	for (const t of tasks) for (const pr of mergedPrsOf(t)) keys.set(prKey(pr.repo, pr.number), pr);
 	const byPr = new Map();
 	const counts = { prs: keys.size, found: 0, notMerged: 0, missing: 0 };
 	for (const [key, { repo, number }] of [...keys].sort(([a], [b]) => a.localeCompare(b))) {
@@ -89,16 +89,19 @@ export function trailOf(task, { byPr, byId }) {
 	const out = [];
 	const seen = new Set();
 	const add = (repo, sha, foundBy) => {
-		const key = `${repo}@${sha}`;
+		const key = `${repo.toLowerCase()}@${sha}`;
 		if (seen.has(key)) return;
 		seen.add(key);
 		out.push({ repo, sha, foundBy });
 	};
 	for (const pr of mergedPrsOf(task)) {
-		const sha = byPr.get(`${pr.repo}#${pr.number}`);
+		const sha = byPr.get(prKey(pr.repo, pr.number));
 		if (sha) add(pr.repo, sha, 'linear');
 	}
-	for (const c of byId.get(String(task.linearId).toUpperCase()) ?? []) add(c.repo, c.sha, 'scan');
+	// Scanned commits in a fixed order (repo as in SCAN_REPOS, then sha), so a clone and the API give the same field.
+	const rank = (r) => (SCAN_REPOS.includes(r) ? SCAN_REPOS.indexOf(r) : SCAN_REPOS.length);
+	const scanned = [...(byId.get(String(task.linearId).toUpperCase()) ?? [])].sort((a, b) => rank(a.repo) - rank(b.repo) || a.repo.localeCompare(b.repo) || a.sha.localeCompare(b.sha));
+	for (const c of scanned) add(c.repo, c.sha, 'scan');
 	return out;
 }
 
@@ -147,6 +150,15 @@ export function nextLink(header) {
 		if (m) return m[1];
 	}
 	return null;
+}
+
+/** The scanned repositories' own spelling for a name Linear may write in another case; other names as they are. */
+function repoName(name) {
+	return SCAN_REPOS.find((r) => r.toLowerCase() === name.toLowerCase()) ?? name;
+}
+
+function prKey(repo, number) {
+	return `${repo.toLowerCase()}#${number}`;
 }
 
 function isSha(s) {
