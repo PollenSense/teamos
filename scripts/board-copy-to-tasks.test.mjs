@@ -410,6 +410,30 @@ test('stop lines: unchanged owner vs possibly partly written owner; nothing for 
 	]);
 });
 
+test('a stop at the first owner lists projects.json as written before the stop', async () => {
+	const s = await sandbox();
+	try {
+		class FailsAtOnce extends FileTasksAdapter {
+			async _mutate() {
+				throw new Error('made-up lock timeout');
+			}
+		}
+		const archive = await readArchive(s.store, s.board);
+		const plan = planCopy(archive, { memberNames: NAMES, existing: await readExisting(s.team, NAMES) });
+		assert.ok(plan.newProjects.length > 0, 'the fixture plans new projects');
+		await assert.rejects(applyCopy(plan, { teamDir: s.team, adapter: new FailsAtOnce(s.team) }), (e) => {
+			assert.deepEqual(e.written, []);
+			assert.equal(e.projectsWritten, plan.newProjects.length);
+			assert.equal(stopLines(e)[0], `written before the stop: projects.json (${plan.newProjects.length} new project(s))`);
+			return true;
+		});
+		const codes = JSON.parse(readFileSync(join(s.team, 'projects.json'), 'utf8')).projects.map((p) => p.code);
+		for (const p of plan.newProjects) assert.ok(codes.includes(p.code));
+	} finally {
+		s.cleanup();
+	}
+});
+
 const cli = (s, ...extra) => {
 	const r = spawnSync(process.execPath, [SCRIPT, '--workspace', s.workspace, ...extra], { env: { PATH: process.env.PATH, HOME: s.root }, encoding: 'utf8' });
 	return { code: r.status, out: r.stdout, err: r.stderr };

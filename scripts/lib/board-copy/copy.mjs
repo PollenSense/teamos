@@ -217,7 +217,8 @@ export async function readExisting(teamDir, _memberNames) {
 export function stopLines(err) {
 	if (!Array.isArray(err?.written)) return [];
 	const label = (o) => (o === UNASSIGNED ? 'Unassigned' : o);
-	const lines = [`written before the stop: ${err.written.length ? err.written.map(label).join(', ') : 'none'}`];
+	const done = [...(err.projectsWritten ? [`projects.json (${err.projectsWritten} new project(s))`] : []), ...err.written.map(label)];
+	const lines = [`written before the stop: ${done.length ? done.join(', ') : 'none'}`];
 	if (err.inProgress !== undefined) lines.push(`may be partly written: ${label(err.inProgress)}; finish or undo by hand before rerunning`);
 	else if (err.unchanged !== undefined) lines.push(`${label(err.unchanged)} unchanged`);
 	lines.push('run again to finish the rest');
@@ -236,7 +237,7 @@ function checkManifest(manifest) {
  * projects (codes already present are left alone), then each owner's two lists under the adapter's lock, skipping
  * owners in `plan.complete`. Inside the lock every owner's files are checked again for a `linearId` of this copy, so a
  * second run started in between is refused before it writes. Returns the owners written; on a failure the error
- * carries `written` (the owners done before it) and either `unchanged` (the owner it stopped at before any write for
+ * carries `written` (the owners done before it), `projectsWritten` (new projects already in `projects.json`) and either `unchanged` (the owner it stopped at before any write for
  * that owner: a lock timeout, a strict-read failure, or the check above) or `inProgress` (the owner whose lists had
  * already been changed in memory when it stopped: its two files are written one after the other, so it may hold only
  * its open tasks; a new run refuses that owner until it is finished or undone by hand).
@@ -254,6 +255,7 @@ export async function applyCopy(plan, { teamDir, adapter }) {
 			}
 		}
 	}
+	let projectsWritten = 0;
 	if (plan.newProjects.length) {
 		const path = join(teamDir, 'projects.json');
 		let manifest = { projects: [] };
@@ -264,11 +266,13 @@ export async function applyCopy(plan, { teamDir, adapter }) {
 		}
 		checkManifest(manifest);
 		const have = new Set((manifest.projects ?? []).map((p) => p.code));
-		manifest.projects = [...(manifest.projects ?? []), ...plan.newProjects.filter((p) => !have.has(p.code))];
+		const added = plan.newProjects.filter((p) => !have.has(p.code));
+		manifest.projects = [...(manifest.projects ?? []), ...added];
 		const tmp = `${path}.tmp-${process.pid}`;
 		try {
 			await writeFile(tmp, `${JSON.stringify(manifest, null, '\t')}\n`, 'utf-8');
 			await rename(tmp, path);
+			projectsWritten = added.length;
 		} catch (err) {
 			await unlink(tmp).catch(() => {});
 			throw err;
@@ -289,6 +293,7 @@ export async function applyCopy(plan, { teamDir, adapter }) {
 			});
 		} catch (err) {
 			err.written = [...written];
+			err.projectsWritten = projectsWritten;
 			if (changed) err.inProgress = owner;
 			else err.unchanged = owner;
 			throw err;
